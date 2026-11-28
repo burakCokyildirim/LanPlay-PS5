@@ -1,0 +1,16 @@
+.deps/
+build/
+dist/
+.DS_Store
+__pycache__/
+.idea
+*.iml
+*.a
+*.prx
+
+# LanPlay
+secrets/
+*.chiaki.ini
+lan_hosts.json
+build/logs/
+.claude/settings.local.json

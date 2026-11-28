@@ -1,0 +1,28 @@
+# DECISIONS
+
+✅ = locked (change only with user approval; strike through the old text and add the new one, dated). ❓ = open (a phase that depends on it must stop and ask).
+
+## ✅ D-001 · Base: fork Cloud Play, not chiaki-ng from scratch
+2026-11-22. Cloud Play already ships PS5 toolchain/build, VideoDec2 + AGC zero-copy video, Opus/SDL audio, DualSense mapping, socket shim, on-screen keyboard and UI kit, and its bundled chiaki library compiles `regist.c`, `discovery.c`, `discoveryservice.c` and the local branches of `session.c`. Porting chiaki-ng's Qt client would mean redoing all of that. Pinned upstream: `tertiumndatur/ps5-cloud-play@954e970` (2026-10-22). Remote `upstream` stays configured for merges.
+
+## ✅ D-002 · v0.1 scope: LAN only, PS5 host first
+2026-11-22. One registered or imported stock PS5 on the same LAN, 720p/1080p at 60 fps, H.265 default. PS4 hosts may work but aren't release-blocking. No internet play, no PSN sign-in on the jailbroken PS5.
+
+## ✅ D-003 · License and monetization
+2026-11-22. App code GPL-3.0-or-later. Bundled chiaki is AGPL-3.0-only (+OpenSSL exception), so the shipped binary is effectively AGPL: the repo is public at release and every release links its exact source. No paid tier. Optional donation link (Ko-fi/GitHub Sponsors). The value for us is reputation and reach in the PS5 homebrew scene, not direct revenue.
+
+## ✅ D-004 · Registration path order
+2026-11-22. Phase 01 uses keys imported from desktop chiaki-ng (`tools/lan/chiaki-ini-to-hosts.py` → `lan_hosts.json` over FTP), so the stream path is proven before any registration UI exists. Phase 04 adds PIN registration and browser-side `.ini` import through the existing setup HTTP server (port 9055).
+
+## ✅ D-005 · Public name and final title ID
+2026-11-28 (user): public name **LanPlay**, title ID **PPSA99720** stay.
+Dev identity: name "LanPlay (dev)", `titleId` PPSA99720, `contentId` IV0000-PPSA99720_00-LANPLAYPS5000000. Before the phase 05 release: pick the public name (no Sony trademarks such as "PlayStation" or "Remote Play" in the name) and confirm the title ID doesn't collide with existing homebrew (check prosperostore listings). **Blocks phase 05 only.**
+
+## ✅ D-006 · Vendor patch policy
+2026-11-22. `third_party/` and `vendor/` are read-only by default. A patch is allowed only after its path and reason are listed in `docs/VENDOR_PATCHES.md`, and it should port the equivalent upstream chiaki-ng code rather than invent a fix. Enforced by `.claude/hooks/guard-vendor.py`.
+
+## ✅ D-007 · Cloud features: compile out, don't delete
+2026-11-22. Phase 02 introduces `LANPLAY_ENABLE_CLOUD` (default 0). Cloud UI, catalog fetch, cover downloader, PSN token gating and nanoDNS checks are excluded from the default build. The files stay to keep upstream merges cheap (decoder/presenter fixes flow in).
+
+## ❓ D-008 · Long-term: stay a fork or upstream LAN mode into Cloud Play
+Not blocking. Revisit after v0.1 feedback. Upstreaming widens reach and shares maintenance; staying a fork keeps product control.
