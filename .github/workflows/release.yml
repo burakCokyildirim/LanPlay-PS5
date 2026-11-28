@@ -71,18 +71,18 @@ jobs:
           test -s "${ffpfsc_files[0]}"
           test -s "${app_dirs[0]}/eboot.bin"
           test -s "${app_dirs[0]}/sce_sys/param.json"
-          mv "${ffpkg_files[0]}" dist/CloudPlay-PS5.ffpkg
-          mv "${ffpfsc_files[0]}" dist/CloudPlay-PS5.ffpfsc
+          mv "${ffpkg_files[0]}" dist/LanPlay-PS5.ffpkg
+          mv "${ffpfsc_files[0]}" dist/LanPlay-PS5.ffpfsc
           app_name=${app_dirs[0]#dist/}
           (
             cd dist
-            sha256sum CloudPlay-PS5.ffpkg CloudPlay-PS5.ffpfsc > PS5-SHA256SUMS
-            zip -9 -r CloudPlay-PS5.zip "$app_name"
-            sha256sum CloudPlay-PS5.zip >> PS5-SHA256SUMS
+            sha256sum LanPlay-PS5.ffpkg LanPlay-PS5.ffpfsc > PS5-SHA256SUMS
+            zip -9 -r LanPlay-PS5.zip "$app_name"
+            sha256sum LanPlay-PS5.zip >> PS5-SHA256SUMS
             sha256sum --check PS5-SHA256SUMS
-            unzip -t CloudPlay-PS5.zip
-            unzip -Z1 CloudPlay-PS5.zip | grep -qx "$app_name/eboot.bin"
-            unzip -Z1 CloudPlay-PS5.zip | grep -qx "$app_name/sce_sys/param.json"
+            unzip -t LanPlay-PS5.zip
+            unzip -Z1 LanPlay-PS5.zip | grep -qx "$app_name/eboot.bin"
+            unzip -Z1 LanPlay-PS5.zip | grep -qx "$app_name/sce_sys/param.json"
           )
 
       - name: Upload PS5 package artifacts
