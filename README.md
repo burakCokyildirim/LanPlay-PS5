@@ -1,20 +1,55 @@
-# LanPlay
+<p align="center"><img src="docs/images/banner.svg" alt="LanPlay" width="100%"></p>
 
-LanPlay turns a jailbroken PS5 into a Remote Play client for another PS5 on the
-same local network. Your games run on the regular console; you play them on the
-TV of the jailbroken one. Video is decoded by the PS5 hardware decoder, and the
-DualSense works as usual, including haptics and adaptive triggers.
+<p align="center">
+  <a href="https://github.com/burakCokyildirim/LanPlay-PS5/releases/latest"><img src="https://img.shields.io/github/v/release/burakCokyildirim/LanPlay-PS5?color=f3c14b&label=download" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/video-1080p60%20HEVC-2a1a78" alt="1080p60 HEVC">
+  <img src="https://img.shields.io/badge/network-LAN-2a1a78" alt="LAN only">
+  <img src="https://img.shields.io/badge/license-GPL--3.0-2a1a78" alt="GPL-3.0">
+</p>
 
-LanPlay is unofficial homebrew and is not affiliated with Sony. See
-[Legal](#legal).
+<p align="center">Play your stock PS5 on the TV of a jailbroken PS5, over your home network.<br><sub>Unofficial homebrew. Not affiliated with Sony.</sub></p>
 
-Two consoles take part:
+| Pick a console | Tune the stream |
+|:---:|:---:|
+| ![Consoles page](docs/images/consoles.jpg) | ![Settings page](docs/images/settings.jpg) |
 
-- **Host:** a regular (stock) PS5 where the games run.
-- **Client:** the jailbroken PS5 that runs LanPlay, connected to the TV you
-  play on.
+## How it works
 
-## Requirements
+```mermaid
+flowchart LR
+    H["Stock PS5<br/>runs the game"] -- "video, audio, haptics" --> C["Jailbroken PS5<br/>LanPlay"]
+    C -- "DualSense input" --> H
+    C --> T["Your TV"]
+    P["Phone"] -. "add a console" .-> C
+```
+
+## What you get
+
+| | |
+|---|---|
+| 🎮 **Full DualSense** | Haptics, adaptive triggers, motion |
+| 🖥️ **1080p60 HEVC** | Decoded by the PS5 hardware decoder |
+| 🌙 **Wake and play** | Starts a console that is in Rest Mode |
+| 📱 **Phone setup** | Link with a PIN, or import from chiaki-ng |
+| 🔎 **Discovery** | Finds consoles and follows IP changes |
+
+## Start in three steps
+
+| 1. Install | 2. Add a console | 3. Play |
+|:---:|:---:|:---:|
+| Copy `PPSA99720` from the [release](https://github.com/burakCokyildirim/LanPlay-PS5/releases/latest) to `/data/homebrew/` | Open the address LanPlay shows on your phone | Press **Cross** on its card |
+
+| While streaming | |
+|---|---|
+| **Options + Circle** | End the stream |
+| **Options + Triangle** | PS button on the streamed console |
+
+> Early release, tested on one pair of consoles. LAN only. The host tested so far refuses 1440p; LanPlay then falls back to 1080p.
+
+## Details
+
+<details>
+<summary><b>Requirements</b></summary>
 
 - **Client:** a jailbroken PS5 with an ELF loader, an FTP server (for example
   etaHEN or ftpsrv, port 2121) and a homebrew loader that lists folders in
@@ -31,7 +66,10 @@ Two consoles take part:
   > Power Saving > Features Available in Rest Mode*, turn on *Stay Connected to
   the Internet* and *Enable Turning On PS5 from Network*.
 
-## Install
+</details>
+
+<details>
+<summary><b>Install</b></summary>
 
 1. Download `LanPlay-PS5.zip` from the
    Releases page and unzip it. It contains one folder, `PPSA99720`, with `eboot.bin` and `sce_sys/`.
@@ -44,13 +82,16 @@ Two consoles take part:
 To update, replace the folder. Consoles and settings are kept: they live in the
 app's data storage (`/download0/`), not in the folder.
 
-## Add a console
+</details>
+
+<details>
+<summary><b>Add a console</b></summary>
 
 While no console is added, LanPlay shows its setup address, for example
 `http://192.168.1.40:9055`. Open it in a browser on a phone or computer on the
 same network. The page offers two ways to add a host.
 
-### With the Link Device PIN
+#### With the Link Device PIN
 
 1. On the host: *Settings > System > Remote Play > Link Device*. Keep the
    screen with the 8-digit PIN open until LanPlay confirms.
@@ -59,7 +100,7 @@ same network. The page offers two ways to add a host.
 3. LanPlay shows *Console added* with the console's name, and the console
    appears on the Consoles page.
 
-### Import from chiaki-ng
+#### Import from chiaki-ng
 
 If [chiaki-ng](https://github.com/streetpea/chiaki-ng) on a computer already
 streams from the host:
@@ -77,7 +118,10 @@ stream from your console.
 To remove a console, open its details from the Consoles page and choose
 *Remove*.
 
-## Play
+</details>
+
+<details>
+<summary><b>Controls and settings</b></summary>
 
 The Consoles page shows each host as *Ready*, *Standby* (Rest Mode) or
 *Offline*.
@@ -88,15 +132,16 @@ The Consoles page shows each host as *Ready*, *Standby* (Rest Mode) or
 | Triangle | Wake a host from Rest Mode without streaming. |
 | Square | Details: address, edit the IP, remove. Keys are never shown. |
 
-### Controls while streaming
+#### Controls while streaming
 
 | Input | Effect |
 |---|---|
 | Buttons, sticks, triggers, touchpad, motion | Sent to the host. Rumble, haptics and adaptive trigger effects come back to your DualSense. |
 | **Options + Circle** together | End the stream and return to LanPlay. |
+| **Options + Triangle** together | Press the PS button on the host. |
 | PS button | Opens the system menu of the client PS5. It is not sent to the host. |
 
-### Stream settings
+#### Stream settings
 
 | Setting | Choices | Default |
 |---|---|---|
@@ -107,15 +152,17 @@ The Consoles page shows each host as *Ready*, *Standby* (Rest Mode) or
 | Show stream statistics | On or Off | Off |
 | Touchpad touch | On: finger positions are sent. Off: only while the touchpad is pressed. | Off |
 
-1440p and 2160p are experimental: chiaki-ng offers at most 1080p for Remote
-Play on a local network, and the host may refuse them. If a stream does not
-start, go back to 1080p. *Touchpad touch* is off by default because some games
+1440p and 2160p are experimental: the host tested so far refuses 1440p. If the host ends
+the session, LanPlay retries once at 1080p. *Touchpad touch* is off by default because some games
 read a finger resting on the touchpad as a click.
 
 Settings are saved in `/download0/lan_settings.json`. A missing or damaged
 file falls back to the defaults.
 
-## Troubleshooting
+</details>
+
+<details>
+<summary><b>Troubleshooting</b></summary>
 
 When a stream ends with an error, LanPlay shows one of these messages. The code
 is the `quit code=` value in the log, useful in bug reports.
@@ -145,7 +192,10 @@ Other problems:
   `/mnt/sandbox/PPSA99720_000/download0/debug.log`. The log never contains registration keys or
   PINs. Do not share `lan_hosts.json`.
 
-## Build from source
+</details>
+
+<details>
+<summary><b>Build from source</b></summary>
 
 The build runs in Docker (Docker Desktop or OrbStack on macOS):
 
@@ -161,6 +211,8 @@ tools/lan/dev.sh test
 
 runs the host unit tests. The first build downloads the pinned PS5 SDKs into
 `.deps/`. See `docs/ARCHITECTURE.md` for the code map.
+
+</details>
 
 ## Credits
 
