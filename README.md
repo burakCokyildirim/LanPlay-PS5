@@ -15,13 +15,7 @@
 
 ## How it works
 
-```mermaid
-flowchart LR
-    H["Stock PS5<br/>runs the game"] -- "video, audio, haptics" --> C["Jailbroken PS5<br/>LanPlay"]
-    C -- "DualSense input" --> H
-    C --> T["Your TV"]
-    P["Phone"] -. "add a console" .-> C
-```
+![How LanPlay works](docs/images/flow.svg)
 
 ## What you get
 

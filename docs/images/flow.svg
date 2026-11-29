@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 330" role="img" aria-label="The stock PS5 sends video, audio and haptics to LanPlay on the jailbroken PS5, which shows it on your TV and sends controller input back. A phone adds the console.">
+<rect width="1280" height="330" rx="20" fill="#0b0a3a"/>
+<g font-family="Helvetica,Arial,sans-serif" text-anchor="middle"><g fill="#f4f1e6"><rect x="50" y="50" width="250" height="120" rx="16"/><rect x="550" y="50" width="250" height="120" rx="16"/><rect x="980" y="50" width="250" height="120" rx="16"/><rect x="575" y="240" width="200" height="66" rx="14"/></g>
+<g fill="#1c0f4f" font-size="26" font-weight="700"><text x="175" y="105">Stock PS5</text><text x="675" y="105">Jailbroken PS5</text><text x="1105" y="118">Your TV</text><text x="675" y="281">Phone</text></g>
+<g fill="#4a4470" font-size="20"><text x="175" y="137">runs the game</text><text x="675" y="137">LanPlay</text></g>
+<g fill="#d9d6f5" font-size="18"><text x="425" y="76">video, audio, haptics</text><text x="425" y="168">DualSense input</text><text x="790" y="215">add a console</text></g>
+<g stroke="#f3c14b" stroke-width="5" fill="none"><path d="M312 92H530"/><path d="M538 136H320"/><path d="M812 110H960"/></g><path d="M675 238V186" stroke="#f3c14b" stroke-width="4" stroke-dasharray="8 8"/>
+<g fill="#f3c14b"><path d="M548 92l-20-11v22z"/><path d="M302 136l20-11v22z"/><path d="M978 110l-20-11v22z"/><path d="M675 172l-11 18h22z"/></g></g>
+</svg>
