@@ -13,7 +13,7 @@
 |:---:|:---:|
 | ![Consoles page](docs/images/consoles.jpg) | ![Settings page](docs/images/settings.jpg) |
 
-> **0.2.0-beta.3 (pre-release, untested on a console):** [Play over PSN](#play-over-psn) (experimental, off by default): sign in to PSN on your phone, play a PS5 that is not on your network, and let that sign-in fill in the account ID when you add a console; it works when the PS5's DNS blocks Sony. Also play away from home through port forwarding or a VPN, PIN registration on the PS5 itself, opt-in HDR (experimental), PS4 host fixes, and a crash fix for consoles that cannot display content. Stable: [v0.1.1](https://github.com/burakCokyildirim/LanPlay-PS5/releases/tag/v0.1.1).
+> **New in 0.2.0:** [Play over PSN](#play-over-psn) (experimental, off by default): sign in to PSN on your phone, play a PS5 that is not on your network, and let that sign-in fill in the account ID when you add a console; it works when the PS5's DNS blocks Sony. Also [play away from home](#play-away-from-home) through port forwarding or a VPN, PIN registration on the PS5 itself, opt-in HDR (experimental), PS4 host fixes, and a crash fix for consoles that cannot display content. These were not tested on a console before this release; if something breaks, [v0.1.1](https://github.com/burakCokyildirim/LanPlay-PS5/releases/tag/v0.1.1) is the last tested build.
 
 ## How it works
 
@@ -337,8 +337,15 @@ builds the app folder into `dist/PPSA99720/`, and
 tools/lan/dev.sh test
 ```
 
-runs the host unit tests. The first build downloads the pinned PS5 SDKs into
-`.deps/`. See `docs/ARCHITECTURE.md` for the code map.
+runs the host unit tests. The first build makes the `lanplay-build:24.04`
+image from `Dockerfile.build` and downloads the pinned PS5 SDKs into `.deps/`.
+See `docs/ARCHITECTURE.md` for the code map.
+
+To free the space between builds, delete `build/`, `dist/` and everything in
+`.deps/` except `.deps/ps5-opengl/`, and remove the image
+(`docker image rm lanplay-build:24.04`). The next `tools/lan/dev.sh` sets it all
+up again. Keep `.deps/ps5-opengl/`: the SDK's original release is gone and only
+a mirror is left (pinned in `tools/fetch-opengl-sdk.sh`).
 
 </details>
 

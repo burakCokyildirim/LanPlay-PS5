@@ -7,10 +7,10 @@
 namespace lanplay {
 
 inline constexpr const char *kAppName = "LanPlay";
-inline constexpr const char *kAppVersion = "0.2.0-beta.3";
+inline constexpr const char *kAppVersion = "0.2.0";
 inline constexpr const char *kAppTagline = "Remote Play for the consoles on your home network.";
 inline constexpr const char *kFooter =
-    "LanPlay 0.2.0-beta.3 \xC2\xB7 unofficial homebrew, not affiliated with Sony";
+    "LanPlay 0.2.0 \xC2\xB7 unofficial homebrew, not affiliated with Sony";
 
 struct Credit {
     const char *name;
