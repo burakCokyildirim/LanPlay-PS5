@@ -99,9 +99,15 @@ set(SOURCE_FILES
 		src/cloud_probe.c
 		src/cloud_provision.c
 		src/cloudtransport.c
+		src/aia.c
+		src/aia.h
 		src/remote/holepunch.c
 		src/remote/rudp.c
 		src/remote/rudpsendbuffer.c)
+
+if(NOT CHIAKI_LIB_ENABLE_MBEDTLS)
+	list(APPEND SOURCE_FILES src/aia_openssl.c)
+endif()
 
 if(IOS OR CHIAKI_PS5)
 	list(APPEND HEADER_FILES include/chiaki/ios_bridge_helpers.h)

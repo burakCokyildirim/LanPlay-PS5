@@ -13,6 +13,8 @@
 |:---:|:---:|
 | ![Consoles page](docs/images/consoles.jpg) | ![Settings page](docs/images/settings.jpg) |
 
+> **0.2.0-beta.1 (pre-release, untested on a console):** PIN registration on the PS5 itself, opt-in HDR (experimental), PS4 host fixes, and a crash fix for consoles that cannot display content. Internet play and PSN sign-in exist in the source but are compiled out. Stable: [v0.1.1](https://github.com/burakCokyildirim/LanPlay-PS5/releases/tag/v0.1.1).
+
 ## How it works
 
 ![How LanPlay works](docs/images/flow.svg)

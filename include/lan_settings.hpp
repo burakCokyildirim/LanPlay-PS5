@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -32,6 +33,7 @@ struct LanStreamSettings {
     LanFps fps = LanFps::Fps60;
     uint32_t bitrate_kbps = 15000;    // one of kLanBitratePresetsKbps
     LanCodec codec = LanCodec::H265;  // PS5 hosts only; PS4 hosts always get H.264
+    bool hdr = false;                 // opt-in, experimental: PS5 hosts with H.265 only
     // Both still live in CloudSettings (settings.json) today. When
     // lan_settings.json is missing, seed them from there once so a user's
     // phase 01 choice is kept, and keep a single settings row for each.
@@ -51,6 +53,7 @@ struct LanVideoProfile {
     unsigned max_fps = 0;
     unsigned bitrate_kbps = 0;  // -> video_profile.bitrate
     bool hevc = false;          // true: CHIAKI_CODEC_H265, false: CHIAKI_CODEC_H264
+    bool hdr = false;           // with hevc: CHIAKI_CODEC_H265_HDR (Main10, PQ)
 
     bool operator==(const LanVideoProfile &) const = default;
 };
@@ -63,7 +66,13 @@ struct LanVideoProfile {
 // the logged profile is then the request, not what the console streams.
 LanVideoProfile lan_video_profile(const LanStreamSettings &settings, bool ps5);
 
-// " width=1920 height=1080 fps=60 kbps=15000 codec=hevc" for app_log_text.
+// The profile to try after the decoder, the display or the console refused
+// `profile`: first without HDR at the same size, then at 1080p. nullopt when
+// nothing is left to give up.
+std::optional<LanVideoProfile> lan_video_fallback(const LanVideoProfile &profile);
+
+// " width=1920 height=1080 fps=60 kbps=15000 codec=hevc" for app_log_text;
+// " hdr=1" follows only when HDR is requested.
 std::string lan_video_profile_log_detail(const LanVideoProfile &profile);
 
 // Rows of the stream settings view, in display order.
@@ -72,14 +81,15 @@ enum class LanSettingField : uint8_t {
     Fps,
     Bitrate,
     Codec,
+    Hdr,
     StatsOverlay,
     TouchpadTouch,
     OnExit,
 };
-inline constexpr std::array<LanSettingField, 7> kLanSettingFields = {
+inline constexpr std::array<LanSettingField, 8> kLanSettingFields = {
     LanSettingField::Resolution,   LanSettingField::Fps,           LanSettingField::Bitrate,
-    LanSettingField::Codec,        LanSettingField::StatsOverlay,  LanSettingField::TouchpadTouch,
-    LanSettingField::OnExit};
+    LanSettingField::Codec,        LanSettingField::Hdr,           LanSettingField::StatsOverlay,
+    LanSettingField::TouchpadTouch, LanSettingField::OnExit};
 
 // Returns a copy of `settings` with `field` moved one choice forward
 // (direction > 0) or back (direction < 0), wrapping around. Booleans toggle.

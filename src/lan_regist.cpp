@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lan_regist.hpp"
+#include "lan_console_target.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -203,6 +204,10 @@ using cloudplay::app_log;
 using cloudplay::app_log_text;
 
 static_assert(kRegistTargetPs5 == CHIAKI_TARGET_PS5_1);
+static_assert(kRegistTargetPs4_10 == CHIAKI_TARGET_PS4_10);
+static_assert(kRegistTargetPs4_9 == CHIAKI_TARGET_PS4_9);
+static_assert(kRegistTargetPs4_8 == CHIAKI_TARGET_PS4_8);
+static_assert(kTargetUnknown == CHIAKI_TARGET_PS4_UNKNOWN);
 static_assert(kPsnAccountIdSize == CHIAKI_PSN_ACCOUNT_ID_SIZE);
 static_assert(kLanKeySize == CHIAKI_SESSION_AUTH_SIZE);
 static_assert(sizeof(ChiakiRegisteredHost{}.rp_key) == kLanKeySize);
@@ -247,6 +252,14 @@ struct LanRegistWorker::Impl {
     std::string address;
     std::string nickname;
     bool finished = false;
+    // Set instead of a failure when the next target is to be tried (poll()).
+    bool try_next = false;
+    bool more_targets = false;
+    RegistFailure first_failure;
+
+    // UI thread only. The request holds the PIN until no target is left.
+    RegistRequest request{};
+    std::vector<uint32_t> targets;  // still to try, in order
 
     bool started = false;
     ChiakiLog log{};
@@ -266,6 +279,14 @@ struct LanRegistWorker::Impl {
         secure_wipe(storage, sizeof(storage));
         started = false;
     }
+
+    void forget_request() {
+        secure_wipe(request.psn_account_id.data(), request.psn_account_id.size());
+        secure_wipe(&request.pin, sizeof(request.pin));
+        targets.clear();
+    }
+
+    bool launch_next_target();
 
     static void log_cb(ChiakiLogLevel level, const char *message, void *user) {
         auto *self = static_cast<Impl *>(user);
@@ -301,6 +322,7 @@ struct LanRegistWorker::Impl {
         RegistFailure failure;
         bool succeeded = false;
         bool canceled = false;
+        bool next = false;
         {
             std::lock_guard<std::mutex> lock(self->mutex);
             self->finished = true;
@@ -317,8 +339,16 @@ struct LanRegistWorker::Impl {
                 self->status.state = RegistState::Canceled;
                 self->status.message = "Registration canceled.";
                 canceled = true;
+            } else if (failure = self->scanner.failure();
+                       self->more_targets && regist_may_try_next_target(failure.error)) {
+                self->first_failure = failure;
+                self->try_next = true;
+                next = true;
             } else {
-                failure = self->scanner.failure();
+                // A silent second attempt says less than why the first failed.
+                if (failure.error == RegistError::Unreachable &&
+                    self->first_failure.error != RegistError::None)
+                    failure = self->first_failure;
                 self->status.state = RegistState::Failed;
                 self->status.message = describe_regist_failure(failure, self->address);
             }
@@ -327,6 +357,8 @@ struct LanRegistWorker::Impl {
             app_log("lan", "regist_ok");
         } else if (canceled) {
             app_log("lan", "regist_canceled");
+        } else if (next) {
+            app_log("lan", "regist_no_search_answer", static_cast<int>(failure.error));
         } else {
             app_log("lan", "regist_failed", static_cast<int>(failure.error));
             if (failure.http_code != 0 || failure.app_reason != 0)
@@ -342,12 +374,14 @@ LanRegistWorker::LanRegistWorker() : impl_(std::make_unique<Impl>()) {}
 LanRegistWorker::~LanRegistWorker() {
     cancel();
     impl_->join();
+    impl_->forget_request();
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->result) wipe_keys(*impl_->result);
 }
 
 RegistStart LanRegistWorker::start(const RegistRequest &request,
-                                   const std::vector<LanHost> &known) {
+                                   const std::vector<LanHost> &known,
+                                   const std::vector<DiscoveredConsole> &discovered) {
     Impl &d = *impl_;
     if (busy()) return RegistStart::Busy;
     d.join();
@@ -362,19 +396,43 @@ RegistStart LanRegistWorker::start(const RegistRequest &request,
         app_log("lan", "regist_hosts_full");
         return RegistStart::Full;
     }
+    std::vector<uint32_t> targets = regist_targets(request.host, discovered);
+    if (targets.empty()) {
+        d.set_status(RegistState::Failed, "This PS4 runs system software older than 7.00, which "
+                                          "LanPlay cannot register. Update the PS4 first.");
+        app_log("lan", "regist_ps4_too_old");
+        return RegistStart::Failed;
+    }
     {
         std::lock_guard<std::mutex> lock(d.mutex);
-        d.scanner.reset();
         d.result.reset();
-        d.finished = false;
+        d.first_failure = {};
         d.address = request.host;
         d.nickname.clear();
         d.status.state = RegistState::Running;
         d.status.message = "Registering with " + request.host + "... Keep the Link Device screen open.";
         ++d.status.attempt;
     }
+    d.request = request;
+    d.targets = std::move(targets);
+    if (d.launch_next_target()) return RegistStart::Started;
+    return RegistStart::Failed;
+}
+
+// Starts the next attempt. On failure the status is Failed and the request is gone.
+bool LanRegistWorker::Impl::launch_next_target() {
+    Impl &d = *this;
+    const uint32_t target = targets.front();
+    targets.erase(targets.begin());
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        scanner.reset();
+        finished = false;
+        try_next = false;
+        more_targets = !targets.empty();
+    }
     ChiakiRegistInfo info{};
-    info.target = CHIAKI_TARGET_PS5_1;
+    info.target = static_cast<ChiakiTarget>(target);
     info.host = request.host.c_str();  // copied by chiaki_regist_start
     info.broadcast = false;
     info.psn_online_id = nullptr;
@@ -387,6 +445,7 @@ RegistStart LanRegistWorker::start(const RegistRequest &request,
                     &d);
     secure_wipe(d.storage, sizeof(d.storage));
     app_log("lan", "regist_start");
+    app_log("lan", "regist_target", static_cast<int>(target));
     const ChiakiErrorCode error = chiaki_regist_start(d.regist(), &d.log, &info, Impl::regist_cb, &d);
     secure_wipe(&info.psn_account_id, sizeof(info.psn_account_id));
     secure_wipe(&info.pin, sizeof(info.pin));
@@ -397,10 +456,12 @@ RegistStart LanRegistWorker::start(const RegistRequest &request,
         RegistFailure failure;
         failure.error = RegistError::Internal;
         d.set_status(RegistState::Failed, describe_regist_failure(failure, request.host));
-        return RegistStart::Failed;
+        d.forget_request();
+        return false;
     }
     d.started = true;
-    return RegistStart::Started;
+    if (targets.empty()) forget_request();  // chiaki has its own copy
+    return true;
 }
 
 void LanRegistWorker::cancel() {
@@ -421,7 +482,18 @@ std::optional<LanHost> LanRegistWorker::poll() {
         std::lock_guard<std::mutex> lock(d.mutex);
         finished = d.finished;
     }
-    if (finished) d.join();
+    if (finished) {
+        d.join();
+        bool next = false;
+        {
+            std::lock_guard<std::mutex> lock(d.mutex);
+            next = std::exchange(d.try_next, false);
+        }
+        if (next)
+            (void)d.launch_next_target();
+        else
+            d.forget_request();
+    }
     std::lock_guard<std::mutex> lock(d.mutex);
     if (!d.result) return std::nullopt;
     std::optional<LanHost> out = std::move(d.result);

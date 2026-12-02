@@ -212,7 +212,11 @@ struct CloudUiView::Impl {
                                                           ? "Stream"
                                                           : model.console_stream_hint.c_str()};
             if (model.console_can_wake) hints[count++] = {hui::ui::Button::triangle, "Wake"};
-            hints[count++] = {hui::ui::Button::square, "Details"};
+            if (!model.console_is_add_tile)
+                hints[count++] = {hui::ui::Button::square, "Details"};
+            hints[count++] = {hui::ui::Button::options, "Help"};
+        } else if (model.screen == CloudUiScreen::Consoles) {
+            hints[count++] = {hui::ui::Button::cross, "Add a console"};
             hints[count++] = {hui::ui::Button::options, "Help"};
         }
         if (count == 0)

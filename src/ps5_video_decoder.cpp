@@ -7,6 +7,7 @@
 #include "ps5_video_decoder.hpp"
 #include "app_log.hpp"
 #include "native_agc_present.hpp"
+#include "video_frame_format.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -31,6 +32,10 @@ constexpr uint16_t kVideoDec2Module = 207;
 constexpr uint32_t kVideoDec2OversizeDecode = 0x811d0302u;
 constexpr int32_t kH264DpbFrames = 16;
 constexpr int32_t kHevcDpbFrames = 4;
+// HEVC general_profile_idc / H.264 profile_idc for the VideoDec2 config.
+constexpr uint32_t kProfileH264High = 100;
+constexpr uint32_t kProfileHevcMain = 1;
+constexpr uint32_t kProfileHevcMain10 = 2;
 constexpr size_t kLoadingSurfaceBytes = 1920u * 1088u * 3u / 2u;
 
 struct VideoDec2DecoderConfig {
@@ -186,6 +191,10 @@ uint64_t monotonic_us() {
 
 struct Ps5VideoDecoder::Impl {
     bool hevc = true;
+    bool hdr_requested = false;
+    bool hdr = false;             // this decoder runs Main10
+    bool hdr_presented = false;   // last picture went out as HDR (loading screen follows)
+    int last_display_hdr = -2;
     int32_t dpb_override = 0;
     unsigned max_width = 0;
     unsigned max_height = 0;
@@ -263,7 +272,7 @@ struct Ps5VideoDecoder::Impl {
         while (self->loading_active.load(std::memory_order_acquire)) {
             const std::string status = self->current_loading_status();
             const int result = native_agc_present_loading(
-                self->loading_memory, self->loading_size, phase++, 0,
+                self->loading_memory, self->loading_size, phase++, self->hdr_presented ? 1 : 0,
                 self->max_width, visible_height(self->max_height), self->fps,
                 status.c_str());
             if (result != 0) {
@@ -287,19 +296,21 @@ struct Ps5VideoDecoder::Impl {
         if (!ready || loading_thread_started || loading_active.load()) return false;
         set_loading(status);
         if (!loading_memory) {
-            loading_size = align_16k(kLoadingSurfaceBytes);
+            loading_size = align_16k(kLoadingSurfaceBytes * video_sample_bytes(hdr));
             const int32_t result = allocate_direct(loading_size, 0x32,
                 sceKernelGetDirectMemorySize(), loading_start, loading_memory);
             app_log("loading", "surface_alloc", result);
             if (result != 0) return false;
         }
         const std::string initial = current_loading_status();
+        // Set before the first submission: a presenter that fails half-way
+        // still has to be shut down before the next one can open VideoOut.
+        agc_used = true;
         const int present_result = native_agc_present_loading(
-            loading_memory, loading_size, 0, 0, max_width, visible_height(max_height), fps,
+            loading_memory, loading_size, 0, hdr_presented ? 1 : 0, max_width, visible_height(max_height), fps,
             initial.c_str());
         app_log("loading", "first_present", present_result);
         if (present_result != 0) return false;
-        agc_used = true;
         loading_presented = true;
         loading_active.store(true, std::memory_order_release);
         const int thread_result = pthread_create(&loading_thread, nullptr, loading_entry, this);
@@ -329,13 +340,16 @@ struct Ps5VideoDecoder::Impl {
     bool init(bool use_hevc, unsigned width, unsigned height, unsigned requested_fps) {
         shutdown();
         hevc = use_hevc;
+        hdr = hdr_presented = use_hevc && hdr_requested;
+        last_display_hdr = -2;
         max_width = width;
         max_height = padded_height(height);
         fps = requested_fps ? requested_fps : 60;
         app_log_text("videodec2", "mode",
                      std::string(" codec=") + (hevc ? "hevc" : "h264") +
                      " width=" + std::to_string(max_width) +
-                     " height=" + std::to_string(height));
+                     " height=" + std::to_string(height) +
+                     " hdr=" + std::to_string(hdr ? 1 : 0));
 
         int32_t result = sceSysmoduleLoadModule(kVideoDec2Module);
         app_log("videodec2", "sysmodule_load", result);
@@ -364,7 +378,7 @@ struct Ps5VideoDecoder::Impl {
         config.size = sizeof(config);
         config.resource_type = 1;
         config.codec_type = hevc ? 0x000ee049u : 1u;
-        config.profile = hevc ? 1u : 100u;
+        config.profile = !hevc ? kProfileH264High : hdr ? kProfileHevcMain10 : kProfileHevcMain;
         config.max_level = decoder_level(hevc, height);
         config.max_width = static_cast<int32_t>(width);
         config.max_height = static_cast<int32_t>(max_height);
@@ -560,7 +574,10 @@ struct Ps5VideoDecoder::Impl {
             return frame.accepted != 0;
         }
         const uint32_t expected_codec = hevc ? 0x000ee049u : 1u;
-        if (!frame.accepted || output.picture_count != 1 || output.codec != expected_codec ||
+        const VideoFrameFormat format =
+            video_frame_format(hdr, output.width, output.pitch, output.pitch_bytes);
+        if (!frame.accepted || output.picture_count != 1 ||
+            format == VideoFrameFormat::Unsupported || output.codec != expected_codec ||
             !frame_in_pool(output.buffer, frame_memory, frame_size) || !output.width ||
             !output.height || output.width > max_width || output.height > max_height ||
             output.pitch < output.width || !output.buffer_size ||
@@ -572,6 +589,7 @@ struct Ps5VideoDecoder::Impl {
                          " width=" + std::to_string(output.width) +
                          " height=" + std::to_string(output.height) +
                          " pitch=" + std::to_string(output.pitch) +
+                         " pitch_bytes=" + std::to_string(output.pitch_bytes) +
                          " bytes=" + std::to_string(output.buffer_size));
             (void)sceVideodec2Reset(decoder);
             need_header = true;
@@ -624,9 +642,11 @@ struct Ps5VideoDecoder::Impl {
         }
 
         agc_used = true;
-        result = native_agc_present_nv12(output.buffer, static_cast<size_t>(output.buffer_size),
-                                         output.pitch, output.height, output.width,
-                                         visible_height(output.height), fps, metrics_ptr);
+        hdr_presented = format == VideoFrameFormat::Main10;
+        const auto present = hdr_presented ? native_agc_present_main10 : native_agc_present_nv12;
+        result = present(output.buffer, static_cast<size_t>(output.buffer_size),
+                         output.pitch, output.height, output.width,
+                         visible_height(output.height), fps, metrics_ptr);
         if (result != 0) {
             fail("agc_present_failed", result);
             return false;
@@ -637,9 +657,26 @@ struct Ps5VideoDecoder::Impl {
             app_log_text("videodec2", "first_frame",
                          " width=" + std::to_string(output.width) +
                          " height=" + std::to_string(visible_height(output.height)) +
-                         " pitch=" + std::to_string(output.pitch));
+                         " pitch=" + std::to_string(output.pitch) +
+                         " pitch_bytes=" + std::to_string(output.pitch_bytes) +
+                         " frame_format=" + std::to_string(output.frame_format) +
+                         " hdr=" + std::to_string(hdr_presented ? 1 : 0));
         }
         return true;
+    }
+
+    int display_hdr() {
+        uint32_t dynamic_range = 0;
+        uint64_t flags = 0;
+        const int state = native_agc_display_hdr(&dynamic_range, &flags);
+        if (state != last_display_hdr) {
+            last_display_hdr = state;
+            app_log_text("videodec2", "display_hdr",
+                         " state=" + std::to_string(state) +
+                         " dynamic_range=" + std::to_string(dynamic_range) +
+                         " flags=" + std::to_string(flags));
+        }
+        return state;
     }
 
     void shutdown() {
@@ -709,6 +746,9 @@ bool Ps5VideoDecoder::initialize(bool hevc, unsigned width, unsigned height, uns
 void Ps5VideoDecoder::set_max_dpb_frames(int32_t frames) {
     impl_->dpb_override = frames > 0 ? frames : 0;
 }
+
+void Ps5VideoDecoder::set_hdr(bool enabled) { impl_->hdr_requested = enabled; }
+int Ps5VideoDecoder::display_hdr() { return impl_->display_hdr(); }
 
 void Ps5VideoDecoder::set_stream_stats_enabled(bool enabled) {
     impl_->stream_stats_enabled = enabled;

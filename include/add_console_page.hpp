@@ -5,11 +5,13 @@
 // Fully static: console lists and results come from the JSON endpoints
 // documented in docs/ARCHITECTURE.md ("Setup page endpoints").
 //
-// The page is the concatenation of every LANPLAY_* raw string below, in file
-// order. tests/web/add_console_page.test.mjs relies on that: it rebuilds the
-// page, runs kAddConsoleLogicJs in Node against tools/lan/chiaki-ini-to-hosts.py
-// and checks the CSP script hash in kAddConsolePageHead. After editing either
-// script, run `make web-test` and update the sha256 it prints.
+// The page is the concatenation of the raw strings below, in file order. The
+// LANPLAY_NET_* pieces (PSN sign-in) are left out unless the build has
+// LANPLAY_ENABLE_INTERNET=1. tests/web/add_console_page.test.mjs relies on
+// that: it rebuilds both pages, runs the logic in Node against
+// tools/lan/chiaki-ini-to-hosts.py and checks the CSP, which lists the hash of
+// each page's one inline script (LAN-only first). After editing any script
+// piece, run `make web-test` and update the sha256 values it prints.
 
 #include <string>
 #include <string_view>
@@ -19,7 +21,7 @@ namespace lanplay {
 inline constexpr std::string_view kAddConsolePageHead = R"LANPLAY_HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/iY2Hv5PuFLoc5kqSebn0yu52PK0OY0kNd/OyN4nIGw='; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qjfvgiUkyUfF+Hb1bAA6gqoruaAOxyCjsTF1OXxISII=' 'sha256-aIHLbSkCKnzYslgH3k6t39YDCFWv+iBC2Ztj2QZMkDs='; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>LanPlay · Add console</title>
 <style>
@@ -44,8 +46,9 @@ font-family:inherit;font-size:15px;font-weight:600;cursor:pointer;transition:bac
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:6px 18px 20px;
 box-shadow:0 18px 50px -30px #000}
 label,.label{display:block;margin:18px 0 7px;font-weight:650}
-input,select{width:100%;min-height:50px;padding:11px 13px;border:1px solid var(--line);border-radius:11px;
+input,select,textarea{width:100%;min-height:50px;padding:11px 13px;border:1px solid var(--line);border-radius:11px;
 background:var(--sunken);color:var(--text);font-family:inherit;font-size:17px}
+textarea{min-height:96px;resize:vertical;font-family:var(--mono);font-size:14px}
 input[type=file]{padding:12px;font-size:15px}
 input[type=checkbox]{width:24px;height:24px;min-height:0;margin:2px 0 0;accent-color:var(--accent)}
 .code{font-family:var(--mono);font-size:24px;letter-spacing:.2em}
@@ -54,6 +57,14 @@ input[type=checkbox]{width:24px;height:24px;min-height:0;margin:2px 0 0;accent-c
 .hint.first{margin-top:16px}
 details.hint summary{cursor:pointer;color:var(--accent);font-weight:600}
 .link{margin-top:8px;padding:6px 0;border:0;background:none;color:var(--accent);font-family:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.button{display:block;margin-top:14px;padding:13px;border:1px solid var(--accent);border-radius:13px;background:none;
+color:var(--accent);font-family:inherit;font-size:16px;font-weight:650;text-align:center;text-decoration:none;cursor:pointer}
+.button:disabled{opacity:.45;cursor:default}
+button.button{width:100%}
+.check{display:flex;gap:12px;align-items:center;font-weight:400}
+.check input{flex:none}
+[hidden]{display:none!important}
+.link+.link{margin-left:18px}
 .primary{width:100%;min-height:54px;margin-top:22px;border:0;border-radius:13px;background:var(--accent);
 color:var(--accent-ink);font-family:inherit;font-size:17px;font-weight:700;cursor:pointer;
 box-shadow:0 10px 30px -14px var(--accent);transition:transform .12s,opacity .15s}
@@ -88,11 +99,35 @@ footer{margin-top:28px;color:var(--muted);font-size:12px;line-height:1.55}
 <label for="pin">PIN</label>
 <input id="pin" class="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="0000 0000">
 <p class="hint">On that console open Settings › System › Remote Play › Link Device. Enter the code it shows and keep the screen open until this page says the console was added.</p>
+<div id="account-wrap">
 <label for="account">PSN account ID</label>
 <input id="account" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AbCdEfGhIjk=">
 <details class="hint"><summary>Where do I find it?</summary>
 <p>It belongs to the PSN user who is signed in on that console: 12 base64 characters ending in “=”. chiaki-ng shows it under Register Console › PSN Account-ID › Get Account ID. A numeric account ID from a lookup site works too; this page converts it.</p></details>
-<button class="primary" id="register" type="submit">Register console</button>
+</div>
+)LANPLAY_HTML";
+
+// Only with LANPLAY_ENABLE_INTERNET=1: the PSN sign-in that fills in the account ID.
+inline constexpr std::string_view kAddConsoleSigninHtml = R"LANPLAY_NET_HTML(<style>.signin{margin-top:14px;padding:12px 14px;border:1px solid var(--line);border-radius:13px}
+.signin summary{cursor:pointer;color:var(--accent);font-weight:650}</style>
+<div id="saved-account" hidden><p class="label">PSN account</p>
+<p class="hint" id="saved-text"></p>
+<button type="button" class="link" id="other-account">Use another account ID</button>
+<button type="button" class="link" id="forget">Forget this account</button></div>
+<button type="button" class="link" id="use-saved" hidden>Use the account kept on the PS5</button>
+<details class="signin"><summary>Get the account ID by signing in to PSN</summary>
+<p class="hint">Sign in on Sony's own page with the account of the console you add. Your password goes to Sony only. The PS5 asks Sony for the account ID once and keeps nothing else.</p>
+<a class="button" id="login" target="_blank" rel="noopener noreferrer">1. Sign in to PSN</a>
+<label for="redirect">2. Paste the address of the last page</label>
+<textarea id="redirect" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="remoteplay.dl.playstation.net/remoteplay/redirect?code=…"></textarea>
+<p class="hint">After signing in, the page only says “redirect”. Copy its whole address. It works once, for a few minutes.</p>
+<label class="check"><input type="checkbox" id="remember"><span>Remember the account ID on the PS5</span></label>
+<button type="button" class="button" id="signin">3. Get account ID</button>
+<p class="status" id="signin-status" role="status" aria-live="polite"></p>
+</details>
+)LANPLAY_NET_HTML";
+
+inline constexpr std::string_view kAddConsolePageForm = R"LANPLAY_HTML(<button class="primary" id="register" type="submit">Register console</button>
 <p class="status" id="pin-status" role="status" aria-live="polite"></p>
 </form>
 </section>
@@ -385,9 +420,47 @@ const AddConsoleInput = (() => {
     return /^[A-Za-z0-9+/_-]{10}[AEIMQUYcgkosw048]=?$/.test(value) ? value : null;
   }
 
-  return { isLanIpv4, normalizePin, normalizeAccountId };
+  // account null: the PS5 uses the account it keeps; the page never sees its ID.
+  function registBody(host, pin, account) {
+    return account === null ? { host, pin, use_saved_account: true } : { host, pin, psn_account_id: account };
+  }
+
+  return { isLanIpv4, normalizePin, normalizeAccountId, registBody };
 })();
 )LANPLAY_JS";
+
+// Only with LANPLAY_ENABLE_INTERNET=1: checks for the PSN sign-in addresses.
+inline constexpr std::string_view kAddConsoleSigninLogicJs = R"LANPLAY_NET_JS(
+const SigninInput = (() => {
+  'use strict';
+  const REDIRECT_MAX = 8192;
+  const REDIRECT_HOST = 'remoteplay.dl.playstation.net';
+  const LOGIN_HOST = 'auth.api.sonyentertainmentnetwork.com';
+
+  function parseHttps(text) {
+    try {
+      const url = new URL(text);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port ? url : null;
+    } catch (error) { return null; }
+  }
+
+  // The address Sony redirects to after signing in, or null. The PS5 checks it again.
+  function normalizeRedirect(text) {
+    const value = String(text).trim();
+    if (value.length > REDIRECT_MAX || /\s/.test(value)) return null;
+    const url = parseHttps(value);
+    if (!url || url.hostname !== REDIRECT_HOST || url.pathname !== '/remoteplay/redirect') return null;
+    return url.searchParams.get('code') ? value : null;
+  }
+
+  function isLoginUrl(text) {
+    const url = typeof text === 'string' ? parseHttps(text) : null;
+    return !!url && url.hostname === LOGIN_HOST;
+  }
+
+  return { normalizeRedirect, isLoginUrl };
+})();
+)LANPLAY_NET_JS";
 
 // DOM wiring. Every value from the file or the PS5 is shown with textContent.
 inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
@@ -401,6 +474,7 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
   const ACCOUNT_KEY = 'lanplay.psnAccountId';
   let consoles = { registered: [], discovered: [] };
   let pending = [];  // hosts read from the .ini (with keys) until they are imported
+  let usesSavedAccount = () => false;  // replaced where the PS5 can keep an account
   let queue = Promise.resolve();
 
   // The PS5 serves one connection at a time, so requests run one after another.
@@ -523,18 +597,19 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
       return show(status, 'Enter the console’s IP address, for example 192.168.1.50.', 'error');
     const pin = AddConsoleInput.normalizePin($('pin').value);
     if (!pin) return show(status, 'The PIN is the 8 digits on the Link Device screen.', 'error');
-    const account = AddConsoleInput.normalizeAccountId($('account').value);
-    if (!account)
+    const saved = usesSavedAccount();
+    const typed = saved ? null : AddConsoleInput.normalizeAccountId($('account').value);
+    if (!saved && !typed)
       return show(status, 'The PSN account ID is 12 base64 characters ending in “=”, or the numeric account ID.', 'error');
     setBusy(true);
     show(status, 'Sending to the PS5…', 'busy');
     try {
-      const reply = await request('POST', '/regist', { host, pin, psn_account_id: account });
+      const reply = await request('POST', '/regist', AddConsoleInput.registBody(host, pin, typed));
       let added = false;
       if (reply.ok) added = await pollRegistration(status, typeof reply.data.attempt === 'number' ? reply.data.attempt : null);
       else if (reply.data.status === 'busy') await pollRegistration(status, null);
       else show(status, reply.data.message || 'The PS5 refused the request (HTTP ' + reply.status + ').', 'error');
-      if (added) remember(account);
+      if (added && typed) remember(typed);
     } catch (error) {
       show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
     } finally {
@@ -638,6 +713,107 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
     }
   }
 
+)LANPLAY_JS";
+
+// Only with LANPLAY_ENABLE_INTERNET=1: the sign-in and the account kept on the PS5.
+inline constexpr std::string_view kAddConsoleSigninAppJs = R"LANPLAY_NET_JS(
+  const SIGNIN_LIMIT_MS = 150000;  // two HTTPS requests with 30 s each, and slow DNS
+  let account = { available: false, remembered: false };  // what the PS5 keeps, never its value
+  let useSaved = false;
+  usesSavedAccount = () => account.available && useSaved;
+
+  function renderAccount() {
+    const saved = account.available && useSaved;
+    $('saved-account').hidden = !saved;
+    $('account-wrap').hidden = saved;
+    $('use-saved').hidden = !account.available;
+    $('saved-text').textContent = account.remembered
+      ? 'Uses the account ID remembered on the PS5.'
+      : 'Uses the account ID from your sign-in, until LanPlay is closed.';
+  }
+
+  // An account that appears (or changes) becomes the default again.
+  function setAccount(data) {
+    account = { available: data.available === true, remembered: data.remembered === true };
+    useSaved = account.available;
+    renderAccount();
+  }
+
+  async function loadAccount() {
+    try {
+      const reply = await request('GET', '/account/status');
+      if (reply.ok) setAccount(reply.data);
+      const login = await request('GET', '/account/login');
+      if (login.ok && SigninInput.isLoginUrl(login.data.url)) $('login').href = login.data.url;
+      else show($('signin-status'), 'Signing in is not available. Enter the account ID instead.', 'error');
+    } catch (error) { /* the account ID can still be typed */ }
+  }
+
+  async function pollSignin(status, attempt) {
+    const deadline = Date.now() + SIGNIN_LIMIT_MS;
+    while (Date.now() < deadline) {
+      await sleep(POLL_MS);
+      let reply;
+      try { reply = await request('GET', '/account/status'); } catch (error) { continue; }
+      if (!reply.ok || reply.data.attempt !== attempt) continue;
+      if (reply.data.state === 'running') {
+        show(status, reply.data.message, 'busy');
+        continue;
+      }
+      if (reply.data.state === 'done') {
+        setAccount(reply.data);
+        return show(status, reply.data.message, 'ok');
+      }
+      return show(status, reply.data.message || 'The sign-in did not finish. Try again.', 'error');
+    }
+    show(status, 'No answer from the PS5. Check that LanPlay is still open.', 'error');
+  }
+
+  async function signin() {
+    const status = $('signin-status');
+    const redirect = SigninInput.normalizeRedirect($('redirect').value);
+    if (!redirect)
+      return show(status, 'Paste the whole address of the page that says “redirect”. It contains code=.', 'error');
+    $('signin').disabled = true;
+    show(status, 'Sending to the PS5…', 'busy');
+    try {
+      const reply = await request('POST', '/account/signin', { redirect_url: redirect, remember: $('remember').checked });
+      if (reply.ok) {
+        $('redirect').value = '';  // the code works only once
+        await pollSignin(status, reply.data.attempt);
+      } else {
+        show(status, reply.data.message || 'The PS5 refused the sign-in (HTTP ' + reply.status + ').', 'error');
+      }
+    } catch (error) {
+      show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
+    } finally {
+      $('signin').disabled = false;
+    }
+  }
+
+  async function forget() {
+    const status = $('pin-status');
+    try {
+      const reply = await request('POST', '/account/forget', {});
+      if (!reply.ok) return show(status, reply.data.message || 'The PS5 could not forget the account.', 'error');
+      setAccount(reply.data);
+      show(status, 'The PS5 no longer keeps the account ID.', 'ok');
+    } catch (error) {
+      show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
+    }
+  }
+
+  function initAccount() {
+    $('signin').addEventListener('click', signin);
+    $('forget').addEventListener('click', forget);
+    $('other-account').addEventListener('click', () => { useSaved = false; renderAccount(); });
+    $('use-saved').addEventListener('click', () => { useSaved = true; renderAccount(); });
+    renderAccount();
+    loadAccount();
+  }
+)LANPLAY_NET_JS";
+
+inline constexpr std::string_view kAddConsoleAppInitJs = R"LANPLAY_JS(
   for (const [tab] of tabs) $(tab).addEventListener('click', () => selectTab(tab));
   $('console').addEventListener('change', () => { $('manual-wrap').hidden = $('console').value !== MANUAL; });
   $('refresh').addEventListener('click', loadConsoles);
@@ -648,19 +824,30 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
   selectTab('tab-pin');
   renderConsoles();
   loadConsoles();
+  if (typeof initAccount === 'function') initAccount();
 })();
 )LANPLAY_JS";
 
 inline constexpr std::string_view kAddConsolePageTail = R"LANPLAY_HTML(</script></body></html>
 )LANPLAY_HTML";
 
-inline std::string add_console_page() {
+// `psn_signin` adds the kAddConsoleSignin* pieces (LANPLAY_ENABLE_INTERNET=1).
+// Without them the page never mentions PSN sign-in nor calls /account/*.
+inline std::string add_console_page(bool psn_signin = false) {
     std::string page;
-    page.reserve(kAddConsolePageHead.size() + kAddConsoleLogicJs.size() +
-                 kAddConsoleAppJs.size() + kAddConsolePageTail.size());
+    page.reserve(kAddConsolePageHead.size() + kAddConsoleSigninHtml.size() +
+                 kAddConsolePageForm.size() + kAddConsoleLogicJs.size() +
+                 kAddConsoleSigninLogicJs.size() + kAddConsoleAppJs.size() +
+                 kAddConsoleSigninAppJs.size() + kAddConsoleAppInitJs.size() +
+                 kAddConsolePageTail.size());
     page.append(kAddConsolePageHead);
+    if (psn_signin) page.append(kAddConsoleSigninHtml);
+    page.append(kAddConsolePageForm);
     page.append(kAddConsoleLogicJs);
+    if (psn_signin) page.append(kAddConsoleSigninLogicJs);
     page.append(kAddConsoleAppJs);
+    if (psn_signin) page.append(kAddConsoleSigninAppJs);
+    page.append(kAddConsoleAppInitJs);
     page.append(kAddConsolePageTail);
     return page;
 }

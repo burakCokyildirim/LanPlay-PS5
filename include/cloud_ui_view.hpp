@@ -4,6 +4,7 @@
 #if CLOUDPLAY_PS5
 
 #include "cloud_cover_image.hpp"
+#include "lan_add_console.hpp"
 #include "lan_consoles.hpp"
 
 #include <memory>
@@ -75,6 +76,8 @@ struct CloudUiModel {
     // Cross label for the focused console ("Stream", "Wake and play").
     std::string console_stream_hint;
     bool console_can_wake = false;    // Triangle wakes the focused console
+    bool console_is_add_tile = false; // the focused tile is "Add a console"
+    lanplay::AddConsoleView add_console;
     bool console_can_remove = false;  // details: Options removes it
     // Confirm dialog over the details sheet ("Remove PS5-123?").
     bool showing_confirm = false;

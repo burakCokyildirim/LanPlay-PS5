@@ -4,6 +4,12 @@
 #ifndef LANPLAY_ENABLE_CLOUD
 #define LANPLAY_ENABLE_CLOUD 0
 #endif
+// LANPLAY_ENABLE_INTERNET=1 adds the PSN sign-in on the phone page that fills in
+// the account ID for PIN registration. The default build never contacts Sony
+// for it (D-002): the account ID is typed.
+#ifndef LANPLAY_ENABLE_INTERNET
+#define LANPLAY_ENABLE_INTERNET 0
+#endif
 
 #include "cloud_settings.hpp"
 #include "radio_input.hpp"
@@ -22,6 +28,8 @@
 #include "psn_resolve.h"
 #endif
 #include "cloud_ui_view.hpp"
+#include "lan_account.hpp"
+#include "lan_add_console.hpp"
 #include "lan_branding.hpp"
 #include "lan_discovery.hpp"
 #include "lan_host_import.hpp"
@@ -32,6 +40,8 @@
 #include "lan_setup_routes.hpp"
 #include "lan_local_ip.hpp"
 #include "lan_state.hpp"
+#include "lan_internet_play.hpp"
+#include "lan_psn_chiaki.hpp"
 #include "lan_stream_client.hpp"
 #include <chiaki/common.h>
 #endif
@@ -151,6 +161,7 @@ enum class SettingRow {
     LanFps,
     LanBitrate,
     LanCodec,
+    LanHdr,
     LanStats,
     LanTouch,
     LanOnExit,
@@ -163,8 +174,8 @@ constexpr SettingRow setting_rows[] = {
     SettingRow::Datacenter,   SettingRow::Bitrate,    SettingRow::VideoRecovery,
 #endif
     SettingRow::LanResolution, SettingRow::LanFps,   SettingRow::LanBitrate,
-    SettingRow::LanCodec,      SettingRow::LanStats, SettingRow::LanTouch,
-    SettingRow::LanOnExit,     SettingRow::TriggerTest,
+    SettingRow::LanCodec,      SettingRow::LanHdr,   SettingRow::LanStats,
+    SettingRow::LanTouch,      SettingRow::LanOnExit, SettingRow::TriggerTest,
 };
 
 // The lan_settings field a Settings row edits, if any.
@@ -174,6 +185,7 @@ std::optional<lanplay::LanSettingField> lan_field(SettingRow row) {
     case SettingRow::LanFps: return lanplay::LanSettingField::Fps;
     case SettingRow::LanBitrate: return lanplay::LanSettingField::Bitrate;
     case SettingRow::LanCodec: return lanplay::LanSettingField::Codec;
+    case SettingRow::LanHdr: return lanplay::LanSettingField::Hdr;
     case SettingRow::LanStats: return lanplay::LanSettingField::StatsOverlay;
     case SettingRow::LanTouch: return lanplay::LanSettingField::TouchpadTouch;
     case SettingRow::LanOnExit: return lanplay::LanSettingField::OnExit;
@@ -686,12 +698,14 @@ cloudplay::CloudUiModel consoles_ui_model(const std::vector<lanplay::LanHost> &h
     CloudUiModel model;
     model.screen = CloudUiScreen::Consoles;
     const int64_t now = lanplay::lan_unix_now();
-    model.consoles = lanplay::console_cards(hosts, state, page.selected, now, presence);
+    model.consoles = lanplay::console_cards(hosts, state, page.selected, now, presence, true);
     const lanplay::HostPresence focused =
         page.selected < presence.size() ? presence[page.selected] : lanplay::HostPresence::Unknown;
     const bool asleep = focused == lanplay::HostPresence::Standby ||
                         focused == lanplay::HostPresence::Waking;
-    model.console_stream_hint = asleep ? "Wake and play" : "Stream";
+    model.console_is_add_tile = page.selected >= hosts.size();
+    model.console_stream_hint = model.console_is_add_tile ? "Add a console" :
+                                asleep ? "Wake and play" : "Stream";
     model.console_can_wake = focused == lanplay::HostPresence::Standby;
     model.consoles_count = lanplay::console_count_label(hosts.size());
     model.consoles_empty_message = empty_message;
@@ -1007,6 +1021,7 @@ int main(int argc, char **argv) {
             "itself opens the menu of the PS5 running LanPlay.",
             "X streams the selected console; a console in Rest Mode is woken first. Triangle "
             "only wakes it.",
+            "The Add a console tile links another console with the PIN of its Link Device screen.",
             "Square shows details: change the IP address or remove the console. Settings holds "
             "resolution, frame rate, bitrate and touchpad options."}};
     };
@@ -1045,7 +1060,7 @@ int main(int argc, char **argv) {
         return found;
     };
     setup_context.start_regist = [&](const lanplay::RegistRequest &request) {
-        return regist.start(request, lan_hosts.hosts);
+        return regist.start(request, lan_hosts.hosts, discovery_snapshot.discovered);
     };
     setup_context.regist_status = [&] { return regist.status(); };
     setup_context.import_hosts = [&](const std::vector<lanplay::LanHost> &incoming) {
@@ -1064,7 +1079,38 @@ int main(int argc, char **argv) {
         }
         return outcome;
     };
+#if LANPLAY_ENABLE_INTERNET
+    // PSN account ID for PIN registration from the phone's sign-in.
+    lanplay::LanAccount account(lanplay::ps5_account_exchange);
+    cloudplay::app_log("lan", "account_loaded", account.load() ? 1 : 0);
+    setup_context.saved_account = [&] { return account.account(); };
+    setup_context.account_status = [&] { return account.status(); };
+    setup_context.start_signin = [&](lanplay::SigninRequest request) {
+        return account.start(std::move(request));
+    };
+    setup_context.forget_account = [&] { return account.forget(); };
+    setup_context.login_url = [] { return cloud_setup_login_url(); };
+#endif
+    // "Add a console" sheet on the Consoles page, on the same worker and save path.
+    lanplay::AddConsoleHooks add_hooks;
+    add_hooks.local_ip = setup_context.local_ip;
+    add_hooks.candidates = [&] {
+        return lanplay::addable_consoles(setup_context.discovered(), lan_hosts.hosts, local_ip);
+    };
+    add_hooks.saved_account = setup_context.saved_account;  // empty without internet
+    add_hooks.phone_signin = LANPLAY_ENABLE_INTERNET != 0;
+    add_hooks.start_regist = setup_context.start_regist;
+    add_hooks.cancel_regist = [&] { regist.cancel(); };
+    add_hooks.regist_status = setup_context.regist_status;
+    lanplay::use_ps5_keyboard(add_hooks, ime_ready);
+    lanplay::AddConsoleSheet add_console(std::move(add_hooks));
     lanplay::LanSetupRoutes setup_routes(setup_context, add_console_path);
+#if LANPLAY_ENABLE_INTERNET
+    // The setup page's sign-in ends in psn_tokens->set_opt_in(true) and set_tokens().
+    auto psn_tokens = std::make_shared<lanplay::PsnTokenStore>();
+    cloudplay::app_log("lan", "psn_tokens_loaded", psn_tokens->load().empty() ? 1 : 0);
+    lanplay::LanInternetPlay internet_play(psn_tokens, lanplay::make_chiaki_psn_backend());
+#endif
 #if !LANPLAY_ENABLE_CLOUD
     CredentialHttpServer server{settings_store, settings};
     server.set_routes(&setup_routes, false);
@@ -1131,7 +1177,7 @@ int main(int argc, char **argv) {
     };
 #endif
     // Same EGL -> AGC handoff as the cloud stream: release the UI, then start.
-    auto start_lan_stream = [&](size_t index) {
+    auto start_lan_stream = [&](size_t index, std::shared_ptr<lanplay::PsnLink> internet = {}) {
         if (index >= lan_hosts.hosts.size()) return false;
         consoles.details_open = false;
         if (!streaming_backend_ready) {
@@ -1161,6 +1207,7 @@ int main(int argc, char **argv) {
         options.show_stream_stats = lan_settings.stats_overlay;
         options.forward_touchpad_touch = lan_settings.touchpad_touch;
         options.video = lanplay::lan_video_profile(lan_settings, host.ps5);
+        options.internet = std::move(internet);
         if (!lan_stream->start(host, options)) {
             lan_status = lan_stream->status();
             debug_event("lan_stream_start_failed");
@@ -1219,7 +1266,11 @@ int main(int argc, char **argv) {
                                 std::string(" choice=") + (rest_mode ? "rest_mode" : "keep_on") +
                                     " source=" + source + " sent=" + (sent ? "1" : "0"));
         const std::string name = lan_stream_name;
-        stop_native_stream();
+        // Its teardown talks to PSN; the main loop finishes once it is inactive.
+        if (lan_streaming && lan_stream->request_internet_stop())
+            (void)lan_stream->show_exit_prompt("Closing the internet session");
+        else
+            stop_native_stream();
         if (rest_mode) show_toast(sent ? name + " is going to Rest Mode" :
                                          "Could not put " + name + " into Rest Mode");
     };
@@ -1228,6 +1279,7 @@ int main(int argc, char **argv) {
             stop_native_stream();
             return;
         }
+        if (lan_stream->internet_stop_pending()) return;
         switch (lan_settings.exit_action) {
         case lanplay::LanExitAction::RestMode: finish_stream_exit(true, "setting"); return;
         case lanplay::LanExitAction::KeepOn: finish_stream_exit(false, "setting"); return;
@@ -1334,10 +1386,34 @@ int main(int argc, char **argv) {
         apply_hosts(removed.hosts);
         show_toast("Console removed: " + name);
     };
+    auto handle_add_console_key = [&](radio_input_key_t key) {
+        const uint64_t at = SDL_GetTicks64();
+        switch (key) {
+        case RADIO_INPUT_UP: add_console.handle(lanplay::AddKey::Up, at); break;
+        case RADIO_INPUT_DOWN: add_console.handle(lanplay::AddKey::Down, at); break;
+        case RADIO_INPUT_LEFT: add_console.handle(lanplay::AddKey::Left, at); break;
+        case RADIO_INPUT_RIGHT: add_console.handle(lanplay::AddKey::Right, at); break;
+        case RADIO_INPUT_CROSS: add_console.handle(lanplay::AddKey::Cross, at); break;
+        case RADIO_INPUT_SQUARE: add_console.handle(lanplay::AddKey::Square, at); break;
+        case RADIO_INPUT_CIRCLE: add_console.handle(lanplay::AddKey::Circle, at); break;
+        default: break;
+        }
+    };
     auto handle_consoles_key = [&](radio_input_key_t key) {
+#if LANPLAY_ENABLE_INTERNET
+        if (internet_play.dialog_open()) {
+            if (key == RADIO_INPUT_CROSS || key == RADIO_INPUT_CIRCLE)
+                internet_play.press(key == RADIO_INPUT_CROSS);
+            return;
+        }
+#endif
         if (dialog.open) {
             if (key == RADIO_INPUT_CROSS || key == RADIO_INPUT_CIRCLE || key == RADIO_INPUT_OPTIONS)
                 dialog.open = false;
+            return;
+        }
+        if (add_console.is_open()) {
+            handle_add_console_key(key);
             return;
         }
         if (key == RADIO_INPUT_OPTIONS && !consoles.details_open && !remove_confirm) {
@@ -1368,6 +1444,12 @@ int main(int argc, char **argv) {
         case RADIO_INPUT_SQUARE: console_key = lanplay::ConsoleKey::Square; break;
         case RADIO_INPUT_CIRCLE: console_key = lanplay::ConsoleKey::Circle; break;
         case RADIO_INPUT_TRIANGLE:
+#if LANPLAY_ENABLE_INTERNET
+            if (!consoles.details_open && consoles.selected < lan_hosts.hosts.size() &&
+                internet_play.offer(lan_hosts.hosts[consoles.selected],
+                                    presence_of(consoles.selected)))
+                return;
+#endif
             if (consoles.details_open) edit_console_ip(consoles.selected);
             else (void)wake_console(consoles.selected, false);
             return;
@@ -1380,8 +1462,12 @@ int main(int argc, char **argv) {
             return;
         }
         const lanplay::ConsoleInput result =
-            lanplay::apply_console_key(consoles, lan_hosts.hosts.size(), console_key);
+            lanplay::apply_consoles_page_key(consoles, lan_hosts.hosts.size(), console_key);
         consoles = result.focus;
+        if (result.add) {
+            wake_request.play = false;  // no stream may start under the sheet
+            add_console.open(SDL_GetTicks64());
+        }
         if (result.stream) (void)activate_console(consoles.selected);
     };
 #endif
@@ -1406,7 +1492,11 @@ int main(int argc, char **argv) {
         return page != View::Stream;
     };
     auto consoles_modal = [&]() {
-        return view == View::Consoles && (consoles.details_open || remove_confirm || dialog.open);
+#if CLOUDPLAY_PS5 && LANPLAY_ENABLE_INTERNET
+        if (view == View::Consoles && internet_play.dialog_open()) return true;
+#endif
+        return view == View::Consoles && (consoles.details_open || remove_confirm || dialog.open ||
+                                           add_console.is_open());
     };
     auto navigate_page = [&](int direction) {
         const auto count = static_cast<std::ptrdiff_t>(std::size(pages));
@@ -1787,6 +1877,19 @@ int main(int argc, char **argv) {
             added->regist_key.fill(0);
             added->morning.fill(0);
         }
+#if LANPLAY_ENABLE_INTERNET
+        if (std::optional<lanplay::InternetReady> ready = internet_play.poll()) {
+            const auto entry = std::find_if(
+                lan_hosts.hosts.begin(), lan_hosts.hosts.end(),
+                [&](const lanplay::LanHost &host) { return host.mac == ready->mac; });
+            if (view != View::Consoles || entry == lan_hosts.hosts.end() ||
+                !start_lan_stream(static_cast<size_t>(entry - lan_hosts.hosts.begin()),
+                                  ready->link))
+                internet_play.discard(std::move(ready->link));
+        }
+#endif
+        if (view != View::Consoles) add_console.close();
+        add_console.poll(now);
         if (!toast.empty() && now >= toast_until) toast.clear();
         if (lan_settings_dirty && view != View::Settings) {
             lan_settings_dirty = false;
@@ -1907,12 +2010,25 @@ int main(int argc, char **argv) {
                     presence);
                 model.status = lan_status;
                 model.toast = toast;
+                model.add_console = add_console.view();
                 if (dialog.open) {
                     model.showing_dialog = true;
                     model.dialog_eyebrow = dialog.eyebrow;
                     model.dialog_title = dialog.title;
                     model.dialog_lines = dialog.lines;
                 }
+#if LANPLAY_ENABLE_INTERNET
+                if (const auto prompt = internet_play.dialog()) {
+                    model.showing_dialog = true;
+                    model.dialog_eyebrow = "INTERNET PLAY (EXPERIMENTAL)";
+                    model.dialog_title = prompt->title;
+                    model.dialog_lines = prompt->lines;
+                } else if (model.status.empty() && consoles.selected < lan_hosts.hosts.size() &&
+                           internet_play.available(lan_hosts.hosts[consoles.selected],
+                                                   presence_of(consoles.selected))) {
+                    model.status = "Offline here. Triangle plays over the internet (experimental).";
+                }
+#endif
                 if (remove_confirm && model.showing_console_details) {
                     model.showing_confirm = true;
                     model.confirm_title = "Remove " + model.details_title + "?";

@@ -4,6 +4,7 @@
 #if CLOUDPLAY_PS5
 
 #include "core/tween.hpp"
+#include "lan_add_console_view.hpp"
 #include "lan_branding.hpp"
 #include "ui/glyphs.hpp"
 
@@ -78,6 +79,19 @@ void label_text(DrawList &list, const PaperFrame &frame, const char *text, float
     hui::ui::text(list, frame.fonts.semibold, text, x, baseline, 15, color, Align::left, 3.0f);
 }
 
+// The "Add a console" tile: an empty slot with a plus, not a paper card.
+void draw_add_tile(const PaperFrame &frame, const ConsoleCard &card, const Rect &slot, float s) {
+    const PaperPalette &palette = frame.palette;
+    DrawList &scene = frame.scene;
+    scene.bordered_rect(slot, kCardRadius, palette.on_dark.with_alpha(0.06f), 2,
+                        palette.on_dark.with_alpha(0.22f));
+    const float cy = slot.cy() - 24 * s;
+    scene.rounded_rect({slot.cx() - 30 * s, cy - 4 * s, 60 * s, 8 * s}, 4 * s, palette.gold);
+    scene.rounded_rect({slot.cx() - 4 * s, cy - 30 * s, 8 * s, 60 * s}, 4 * s, palette.gold);
+    hui::ui::text(scene, frame.fonts.semibold, card.title, slot.cx(), slot.cy() + 68 * s, 26 * s,
+                  palette.on_dark, Align::center);
+}
+
 } // namespace
 
 void LanUiPages::screen_changed() {
@@ -94,6 +108,11 @@ void LanUiPages::draw_card(const PaperFrame &frame, const ConsoleCard &card, int
     const Rect paper = focused ? scaled(rect, kLift) : rect;
     const float s = paper.w / kCardW;
     scene.push_opacity(appear);
+    if (card.add) {
+        draw_add_tile(frame, card, paper, s);
+        scene.pop_opacity();
+        return;
+    }
     scene.shadow({paper.x, paper.y + (focused ? 18.0f : 8.0f), paper.w, paper.h}, kCardRadius,
                  focused ? 36.0f : 18.0f, palette.black.with_alpha(focused ? 0.6f : 0.4f));
     scene.gradient_rect(paper, kCardRadius, palette.paper, palette.paper_shade);
@@ -275,6 +294,7 @@ void LanUiPages::draw_consoles(const PaperFrame &frame, const cloudplay::CloudUi
     if (model.consoles.empty()) {
         focus_ring_ready_ = false;
         draw_empty(frame, model);
+        if (model.add_console.open) draw_add_console(frame, model.add_console);
         if (model.showing_dialog) draw_dialog(frame, model);
         return;
     }
@@ -318,6 +338,7 @@ void LanUiPages::draw_consoles(const PaperFrame &frame, const cloudplay::CloudUi
         scene.bordered_rect(focus_ring_.value(), 24, palette.clear, 4, palette.gold);
 
     if (model.showing_console_details) draw_details(frame, model);
+    if (model.add_console.open) draw_add_console(frame, model.add_console);
     if (model.showing_dialog) draw_dialog(frame, model);
 }
 

@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include "ps5_network_metrics.h"
+#include "ps5_receive_timeout.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +98,26 @@ static int network_result(int result)
     return result;
 }
 
+/* Waits as long as SO_RCVTIMEO allows. Returns -1 (EAGAIN) when nothing came. */
+static int wait_for_receive(int socket_id)
+{
+    const int64_t microseconds = ps5_receive_timeout_get(socket_id);
+    if (microseconds <= 0 || socket_id < 0 || socket_id >= FD_SETSIZE)
+        return 0;
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(socket_id, &readable);
+    struct timeval timeout = {
+        .tv_sec = microseconds / 1000000,
+        .tv_usec = microseconds % 1000000,
+    };
+    if (select(socket_id + 1, &readable, NULL, NULL, &timeout) == 0) {
+        errno = EAGAIN;
+        return -1;
+    }
+    return 0;
+}
+
 static _Atomic int metrics_enabled;
 static _Atomic uint64_t metrics[9];
 void ps5_network_metrics_begin(int enabled)
@@ -124,6 +145,12 @@ int socket(int domain, int type, int protocol)
     static _Atomic int traced_sockets;
     const int native_type = type & ~(PS5_SOCK_CLOEXEC | PS5_SOCK_NONBLOCK);
     int result = network_result(sceNetSocket("cloudplay", domain, native_type, protocol));
+    /* chiaki's holepunch opens an IPv6 UDP socket next to the IPv4 one and
+     * fails without it, then closes it unused (its ENABLE_IPV6 is false). */
+    if (result < 0 && domain == AF_INET6 && native_type == SOCK_DGRAM && protocol == IPPROTO_UDP)
+        result = network_result(sceNetSocket("cloudplay", AF_INET, native_type, protocol));
+    if (result >= 0)
+        ps5_receive_timeout_clear(result); /* the number may be reused */
     if (result >= 0 && (type & PS5_SOCK_NONBLOCK)) {
         const int enabled = 1;
         if (network_result(sceNetSetsockopt(result, SOL_SOCKET, SCE_NET_SO_NBIO,
@@ -148,7 +175,18 @@ int socket(int domain, int type, int protocol)
 
 int bind(int socket_id, const struct sockaddr *address, socklen_t length)
 {
-    return network_result(sceNetBind(socket_id, address, length));
+    int result = network_result(sceNetBind(socket_id, address, length));
+    if (result < 0 && address && address->sa_family == AF_INET6) {
+        /* The stand-in from socket() above: any free IPv4 port will do. */
+        struct sockaddr_in any = {0};
+#ifndef __linux__
+        any.sin_len = sizeof(any);
+#endif
+        any.sin_family = AF_INET;
+        result = network_result(sceNetBind(socket_id, (const struct sockaddr *)&any,
+                                           sizeof(any)));
+    }
+    return result;
 }
 
 int listen(int socket_id, int backlog)
@@ -196,6 +234,8 @@ ssize_t sendto(int socket_id, const void *buffer, size_t length, int flags,
 ssize_t recv(int socket_id, void *buffer, size_t length, int flags)
 {
     flags &= ~MSG_NOSIGNAL;
+    if (wait_for_receive(socket_id) < 0)
+        return -1;
     return network_result(sceNetRecv(socket_id, buffer, length, flags));
 }
 
@@ -203,6 +243,8 @@ ssize_t recvfrom(int socket_id, void *buffer, size_t length, int flags,
                  struct sockaddr *address, socklen_t *address_length)
 {
     flags &= ~MSG_NOSIGNAL;
+    if (wait_for_receive(socket_id) < 0)
+        return -1;
     int result = network_result(sceNetRecvfrom(socket_id, buffer, length, flags,
                                                address, address_length));
     if (atomic_load_explicit(&metrics_enabled, memory_order_relaxed)) {
@@ -219,6 +261,16 @@ ssize_t recvfrom(int socket_id, void *buffer, size_t length, int flags,
 int setsockopt(int socket_id, int level, int option, const void *value,
                socklen_t length)
 {
+    if (level == SOL_SOCKET && option == SO_RCVTIMEO && value &&
+        length == sizeof(struct timeval)) {
+        struct timeval timeout;
+        memcpy(&timeout, value, sizeof(timeout));
+        if (ps5_receive_timeout_set(socket_id, (int64_t)timeout.tv_sec * 1000000 +
+                                                   timeout.tv_usec) == 0)
+            return 0;
+        errno = ENOBUFS;
+        return -1;
+    }
     int result = network_result(sceNetSetsockopt(socket_id, level, option, value, length));
     if (atomic_load_explicit(&metrics_enabled, memory_order_relaxed) &&
         level == SOL_SOCKET && option == SO_RCVBUF && value && length == sizeof(int)) {
@@ -260,6 +312,7 @@ int shutdown(int socket_id, int how)
 
 int ps5_socket_close(int socket_id)
 {
+    ps5_receive_timeout_clear(socket_id);
     return network_result(sceNetSocketClose(socket_id));
 }
 
@@ -645,6 +698,9 @@ int getaddrinfo(const char *node, const char *service,
     }
     else if (parse_ipv4(node, octets)) {
         memcpy(&network_address, octets, sizeof(octets));
+    }
+    else if (strchr(node, ':')) {
+        return EAI_NONAME; /* an IPv6 address: a DNS query would only cost time */
     }
     else {
         if (trace_lookup < 3) cloudplay_catalog_trace(301 + trace_lookup * 10);

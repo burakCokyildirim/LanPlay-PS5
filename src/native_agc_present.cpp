@@ -979,6 +979,21 @@ static void update_presenter_output_status(const char *stage)
     }
 }
 
+// output_class is the dynamic range (0 unknown, 1 SDR, 2 HDR) and flags bit 0
+// means HDR output is active: ProsperoLight's native_videoout_hdr_active() and
+// the public Kodi PS5 port (VideoOutInfo.cpp) read the status the same way.
+int native_agc_display_hdr(uint32_t *dynamic_range, uint64_t *flags)
+{
+    video_output_status_t output = {};
+
+    if (presenter.video < 0 || !presenter.ready ||
+        sceVideoOutGetOutputStatus(presenter.video, &output) != 0)
+        return -1;
+    *dynamic_range = output.output_class;
+    *flags = output.flags;
+    return output.output_class == 2u || (output.flags & 1u) ? 1 : 0;
+}
+
 void native_agc_set_hud_enabled(int enabled)
 {
     std::atomic_store_explicit(&hud_enabled, enabled != 0, std::memory_order_relaxed);
@@ -1451,10 +1466,11 @@ int native_agc_present_loading(void *surface, size_t surface_bytes, uint32_t pha
     const size_t required_bytes = hdr ? sample_count * 3u : sample_count * 3u / 2u;
     const uint16_t background = hdr ? 80u : 20u;
     const uint16_t neutral = hdr ? 512u : 128u;
-    const uint16_t dim = hdr ? 180u : 64u;
+    /* HDR values are PQ codes: 572 is the 203 nit reference white. */
+    const uint16_t dim = hdr ? 300u : 64u;
     const uint16_t trail = hdr ? 440u : 142u;
-    const uint16_t bright = hdr ? 760u : 235u;
-    const uint16_t text = hdr ? 700u : 220u;
+    const uint16_t bright = hdr ? 572u : 235u;
+    const uint16_t text = hdr ? 550u : 220u;
     const uint32_t active = phase & 7u;
 
     if (!surface || surface_bytes < required_bytes)
@@ -1538,7 +1554,9 @@ int native_agc_present_shutdown(void)
     }
     if (presenter.video >= 0 && presenter.ready)
         unregister_result = sceVideoOutUnregisterBuffers(presenter.video, 0);
-    if (presenter.video >= 0 && presenter.requested_fps > 60u)
+    const bool high_refresh = presenter.requested_fps > 60u;
+    /* HDR: hand the default output mode back before the SDR launcher reopens. */
+    if (presenter.video >= 0 && (high_refresh || presenter.hdr))
     {
         restore_result = configure_launcher_output(presenter.video);
         if (restore_result == 0)
@@ -1579,7 +1597,7 @@ int native_agc_present_shutdown(void)
         return pending_result;
     if (unregister_result != 0 && (uint32_t)unregister_result != UINT32_C(0x80290009))
         return unregister_result;
-    if (restore_result != 0)
+    if (restore_result != 0 && high_refresh)
         return restore_result;
     if (framebuffer_unmap_result != 0)
         return framebuffer_unmap_result;

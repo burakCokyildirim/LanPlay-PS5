@@ -26,3 +26,6 @@ Dev identity: name "LanPlay (dev)", `titleId` PPSA99720, `contentId` IV0000-PPSA
 
 ## ❓ D-008 · Long-term: stay a fork or upstream LAN mode into Cloud Play
 Not blocking. Revisit after v0.1 feedback. Upstreaming widens reach and shares maintenance; staying a fork keeps product control.
+
+## ❓ D-009 · Internet play (PSN hole punching)
+2026-11-30. Conflicts with D-002 ("No internet play, no PSN sign-in on the jailbroken PS5"), so it needs the user's decision before it is switched on. The code is in the tree and compiled out by default (`LANPLAY_ENABLE_INTERNET=0`). Open points: whether a PSN sign-in on a jailbroken console is acceptable (account risk, tokens on disk), and whether internet play is in scope at all. **Blocks** turning the flag on by default and wiring the sign-in into the setup page of a release.

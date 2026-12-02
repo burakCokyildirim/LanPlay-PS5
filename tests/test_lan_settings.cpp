@@ -61,6 +61,46 @@ void video_profile_mapping() {
     assert((lan_video_profile(broken, true) == LanVideoProfile{1920, 1080, 60, 15000, true}));
 }
 
+void hdr_setting() {
+    const LanStreamSettings defaults;
+    assert(!defaults.hdr);  // opt-in
+    assert(std::string(lan_setting_label(LanSettingField::Hdr)) == "HDR (experimental)");
+    assert(lan_setting_value_text(defaults, LanSettingField::Hdr) == "Off");
+    const LanStreamSettings on = lan_settings_step(defaults, LanSettingField::Hdr, 1);
+    assert(on.hdr && lan_settings_valid(on));
+    assert(!lan_settings_step(on, LanSettingField::Hdr, -1).hdr);
+    assert(lan_setting_value_text(on, LanSettingField::Hdr) == "On · needs an HDR TV");
+    // PS5 hosts with H.265 only.
+    assert((lan_video_profile(on, true) == LanVideoProfile{1920, 1080, 60, 15000, true, true}));
+    assert((lan_video_profile(on, false) == LanVideoProfile{1920, 1080, 60, 15000, false, false}));
+    LanStreamSettings h264 = on;
+    h264.codec = LanCodec::H264;
+    assert(!lan_video_profile(h264, true).hdr);
+    assert(lan_setting_value_text(h264, LanSettingField::Hdr) == "On · needs H.265");
+    // Saved and read back.
+    const std::string text = serialize_lan_settings(on);
+    assert(text.find(R"("hdr": true)") != std::string::npos);
+    assert(parse_lan_settings(text).settings == on);
+    assert(!parse_lan_settings(R"({"version":1})").settings.hdr);
+    const auto bad = parse_lan_settings(R"({"version":1,"hdr":"on"})");
+    assert(!bad.settings.hdr && bad.fallbacks == 1);
+    assert(lan_video_profile_log_detail(lan_video_profile(on, true)) ==
+           " width=1920 height=1080 fps=60 kbps=15000 codec=hevc hdr=1");
+}
+
+void video_fallback_chain() {
+    // HDR goes first, at the same size; then the resolution; then nothing.
+    const LanVideoProfile hdr4k{3840, 2160, 60, 50000, true, true};
+    const auto sdr4k = lan_video_fallback(hdr4k);
+    assert(sdr4k && (*sdr4k == LanVideoProfile{3840, 2160, 60, 50000, true, false}));
+    const auto sdr1080 = lan_video_fallback(*sdr4k);
+    assert(sdr1080 && (*sdr1080 == LanVideoProfile{1920, 1080, 60, 50000, true, false}));
+    assert(!lan_video_fallback(*sdr1080));
+    const auto from1080 = lan_video_fallback(LanVideoProfile{1920, 1080, 60, 15000, true, true});
+    assert(from1080 && !from1080->hdr && from1080->hevc && !lan_video_fallback(*from1080));
+    assert(!lan_video_fallback(LanVideoProfile{1280, 720, 30, 5000, false}));
+}
+
 void log_detail() {
     assert(lan_video_profile_log_detail(LanVideoProfile{1920, 1080, 60, 15000, true}) ==
            " width=1920 height=1080 fps=60 kbps=15000 codec=hevc");
@@ -229,6 +269,8 @@ void display_text() {
 int main() {
     defaults_match_phase01_profile();
     video_profile_mapping();
+    hdr_setting();
+    video_fallback_chain();
     log_detail();
     json_round_trip();
     missing_keys_use_defaults();

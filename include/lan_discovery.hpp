@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // LAN discovery, wake and IP healing (phase 03). A worker thread probes every
-// kDiscoveryProbeIntervalMs: one broadcast SRCH to 255.255.255.255:9302 and a
-// unicast SRCH to every known host IPv4, from two separate sockets so a reply
+// kDiscoveryProbeIntervalMs: one broadcast SRCH each to 255.255.255.255:9302
+// (PS5) and :987 (PS4), and a unicast SRCH to every known host IPv4, from two separate sockets so a reply
 // tells which probe it answers (STATUS.md A3). Unicast keeps the states right
 // when broadcast does not work.
 //

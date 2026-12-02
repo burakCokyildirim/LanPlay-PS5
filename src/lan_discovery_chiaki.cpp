@@ -89,10 +89,18 @@ public:
     }
 
     BroadcastSendResult send_broadcast() override {
+        // Both console types, like chiaki's discovery service. The result is
+        // the PS5 send's; a PS4 console is an extra.
+        (void)send_broadcast_to(false);
+        return send_broadcast_to(true);
+    }
+
+    BroadcastSendResult send_broadcast_to(bool ps5) {
         BroadcastSendResult result;
         if (!broadcast_open_) return result;
-        ChiakiDiscoveryPacket packet = srch_packet(true);
-        sockaddr_in target = ipv4_sockaddr(INADDR_BROADCAST, CHIAKI_DISCOVERY_PORT_PS5);
+        ChiakiDiscoveryPacket packet = srch_packet(ps5);
+        sockaddr_in target = ipv4_sockaddr(
+            INADDR_BROADCAST, ps5 ? CHIAKI_DISCOVERY_PORT_PS5 : CHIAKI_DISCOVERY_PORT_PS4);
         // chiaki on FreeBSD (the PS5 target defines __FreeBSD__) sends one
         // directed broadcast per interface found with getifaddrs.
         errno = 0;

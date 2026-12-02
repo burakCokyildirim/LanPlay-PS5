@@ -72,6 +72,16 @@ void parses_replies() {
     assert(ready && ready->state == ReplyState::Ready);
     assert(ready->host_id == kHostId && ready->host_type == "PS5" && ready->host_name == "PS5-STOCK");
     assert(ready->protocol_version == "00030010" && ready->sender == kHostIp);
+    assert(ready->system_version == "09040001" && reply_is_ps5(*ready));
+    const auto ps4 = parse_discovery_reply(
+        "HTTP/1.1 200 Ok\nhost-id:AEF10C365BCA\nhost-type:PS4\n"
+        "device-discovery-protocol-version:00020020\nsystem-version:11508011\n",
+        kHostIp);
+    assert(ps4 && !reply_is_ps5(*ps4) && ps4->system_version == "11508011");
+    DiscoveryReply untyped;  // without host-type the protocol version decides
+    assert(reply_is_ps5(untyped));
+    untyped.protocol_version = "00020020";
+    assert(!reply_is_ps5(untyped));
 
     const auto standby = parse_discovery_reply(reply_text(620, kHostId, "Server Standby"), kHostIp);
     assert(standby && standby->state == ReplyState::Standby);
@@ -320,9 +330,11 @@ void discovered_consoles_list() {
     assert(!list.on_reply(reply(ReplyState::Ready, nullptr, kOtherIp), 1000));  // no host-id
     DiscoveryReply moved = reply(ReplyState::Ready, kHostId, kMovedIp);
     moved.host_type = "PS4";
+    moved.system_version = "11508011";
     assert(list.on_reply(moved, 3000));
     assert(list.consoles().size() == 1);  // one entry per MAC, newest answer
     assert(list.consoles()[0].host == "192.168.1.119" && !list.consoles()[0].ps5);
+    assert(list.consoles()[0].system_version == "11508011");
     assert(list.consoles()[0].state == ReplyState::Ready);
     assert(list.on_reply(reply(ReplyState::Standby, kOtherHostId, kOtherIp), 4000));
     list.prune(3000 + kDiscoveryOfflineAfterMs);

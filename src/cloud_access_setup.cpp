@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cloud_access_setup.hpp"
 
+#include "psn_account_exchange.hpp"
 #include "psn_resolve.h"
 
 #include <nlohmann/json.hpp>
@@ -17,28 +18,11 @@
 #include <vector>
 
 #if CLOUDPLAY_PS5
-#include <chiaki/base64.h>
 #include <chiaki/random.h>
-extern "C" {
-#include "../third_party/chiaki-cloud/lib/src/psn_transport.h"
-}
 #endif
 
 namespace cloudplay {
 namespace {
-
-constexpr const char *client_id = "ba495a24-818c-472b-b12d-ff231c1b5745";
-#if CLOUDPLAY_PS5
-constexpr const char *client_secret = "mvaiZkRsAsI1IBkY";
-constexpr const char *token_url =
-    "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/token";
-constexpr const char *redirect_uri =
-    "https://remoteplay.dl.playstation.net/remoteplay/redirect";
-constexpr const char *scope =
-    "psn:clientapp referenceDataService:countryConfig.read "
-    "pushNotification:webSocket.desktop.connect "
-    "sessionManager:remotePlaySession.system.update";
-#endif
 
 constexpr const char *setup_hosts[] = {
     "auth.api.sonyentertainmentnetwork.com",
@@ -94,14 +78,6 @@ bool parse_npsso(const nlohmann::json &value, std::string &npsso) {
     return printable_secret(npsso);
 }
 
-bool valid_redirect(const std::string &url) {
-    constexpr std::string_view prefix =
-        "https://remoteplay.dl.playstation.net/remoteplay/redirect?";
-    if (url.size() > 8192 || url.compare(0, prefix.size(), prefix) != 0) return false;
-    const size_t code = url.find("code=", prefix.size());
-    return code != std::string::npos && code + 5 < url.size();
-}
-
 std::string random_duid() {
     std::array<uint8_t, 16> bytes{};
 #if CLOUDPLAY_PS5
@@ -121,65 +97,6 @@ std::string random_duid() {
 }
 
 #if CLOUDPLAY_PS5
-std::string base64(const uint8_t *data, size_t size) {
-    std::string output((size + 2) / 3 * 4 + 1, '\0');
-    if (chiaki_base64_encode(data, size, output.data(), output.size()) !=
-        CHIAKI_ERR_SUCCESS) return {};
-    output.resize(std::strlen(output.c_str()));
-    return output;
-}
-
-bool request_json(PsnHttpMethod method, const std::string &url,
-                  const std::vector<std::string> &header_values,
-                  const std::string &payload, nlohmann::json &document,
-                  std::string &error) {
-    std::vector<const char *> headers;
-    for (const std::string &value : header_values) headers.push_back(value.c_str());
-    PsnHttpRequest request{};
-    request.method = method;
-    request.url = url.c_str();
-    request.headers = headers.data();
-    request.headers_count = headers.size();
-    request.payload = payload.empty() ? nullptr : payload.data();
-    request.payload_size = payload.size();
-    request.deadline_ms = 30000;
-    request.follow_redirects = false;
-    PsnHttpReply reply{};
-    const ChiakiErrorCode result = psn_http_execute(nullptr, &request, &reply);
-    if (result != CHIAKI_ERR_SUCCESS) {
-        error = "Could not connect to the account service";
-        return false;
-    }
-    const bool ok = reply.status >= 200 && reply.status < 300 && reply.body &&
-        (document = nlohmann::json::parse(reply.body,
-            reply.body + reply.body_size, nullptr, false)).is_object();
-    if (!ok) error = "The account service rejected the setup request";
-    psn_http_reply_clear(&reply);
-    return ok;
-}
-
-std::string escaped(const char *value) {
-    char *encoded = psn_url_escape(value);
-    std::string result = encoded ? encoded : "";
-    std::free(encoded);
-    return result;
-}
-
-std::string authorization_code(const std::string &redirect) {
-    char *code = psn_url_parameter(redirect.c_str(), "code");
-    std::string result;
-    if (code) {
-        CURL *curl = curl_easy_init();
-        int size = 0;
-        char *decoded = curl ? curl_easy_unescape(curl, code, 0, &size) : nullptr;
-        if (decoded && size > 0) result.assign(decoded, static_cast<size_t>(size));
-        if (decoded) curl_free(decoded);
-        if (curl) curl_easy_cleanup(curl);
-    }
-    std::free(code);
-    return result;
-}
-
 std::string expiry_string(int seconds) {
     const std::time_t expiry = std::time(nullptr) + seconds;
     std::tm utc{};
@@ -203,7 +120,7 @@ bool parse_cloud_setup_request(std::string_view json, CloudSetupInput &input) {
         !resolves->is_object() || resolves->size() != std::size(setup_hosts)) return false;
     CloudSetupInput parsed;
     parsed.redirect_url = redirect->get<std::string>();
-    if (!valid_redirect(parsed.redirect_url) || !parse_npsso(*npsso, parsed.npsso))
+    if (!valid_psn_redirect(parsed.redirect_url) || !parse_npsso(*npsso, parsed.npsso))
         return false;
     for (const char *host : setup_hosts) {
         const auto found = resolves->find(host);
@@ -228,7 +145,7 @@ std::string cloud_setup_login_url() {
     if (duid.empty()) return {};
     return std::string("https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize?") +
         "service_entity=urn%3Aservice-entity%3Apsn&response_type=code&client_id=" +
-        client_id + "&redirect_uri=https%3A%2F%2Fremoteplay.dl.playstation.net%2F"
+        kPsnClientId + "&redirect_uri=https%3A%2F%2Fremoteplay.dl.playstation.net%2F"
         "remoteplay%2Fredirect&scope=psn%3Aclientapp%20referenceDataService%3A"
         "countryConfig.read%20pushNotification%3AwebSocket.desktop.connect%20"
         "sessionManager%3AremotePlaySession.system.update&request_locale=en_US&ui=pr&"
@@ -245,55 +162,15 @@ bool provision_cloud_access(const CloudSetupInput &input, Credentials &credentia
     return false;
 #else
     psn_set_resolve_rules(input.dns_resolves);
-    progress("Exchanging authorization code...");
-    const std::string code = authorization_code(input.redirect_url);
-    if (code.empty()) { error = "The redirect URL has no authorization code"; return false; }
-    const std::string client_credentials = std::string(client_id) + ":" + client_secret;
-    const std::string auth = base64(reinterpret_cast<const uint8_t *>(
-        client_credentials.data()), client_credentials.size());
-    const std::string form = "grant_type=authorization_code&code=" + escaped(code.c_str()) +
-        "&scope=" + escaped(scope) + "&redirect_uri=" + escaped(redirect_uri);
-    nlohmann::json token;
-    if (!request_json(PSN_HTTP_POST, token_url,
-            {"Authorization: Basic " + auth,
-             "Content-Type: application/x-www-form-urlencoded",
-             "Accept: application/json"}, form, token, error)) return false;
-    const auto access = token.find("access_token");
-    const auto refresh = token.find("refresh_token");
-    const auto expires = token.find("expires_in");
-    if (access == token.end() || !access->is_string() || refresh == token.end() ||
-        !refresh->is_string() || expires == token.end() || !expires->is_number_integer() ||
-        expires->get<int>() <= 0) {
-        error = "The token response is incomplete"; return false;
-    }
+    PsnAccountTokens tokens;
+    if (exchange_psn_code(input.redirect_url, psn_https_transport, progress, tokens, error) !=
+        PsnExchangeError::None) return false;
     Credentials result;
     result.npsso = input.npsso;
-    result.psn_access_token = access->get<std::string>();
-    result.psn_refresh_token = refresh->get<std::string>();
-    result.psn_auth_token_expiry = expiry_string(expires->get<int>());
-
-    progress("Getting account information...");
-    nlohmann::json account;
-    if (!request_json(PSN_HTTP_GET,
-            std::string(token_url) + "/" + escaped(result.psn_access_token.c_str()),
-            {"Authorization: Basic " + auth, "Accept: application/json"}, {},
-            account, error)) return false;
-    const auto user = account.find("user_id");
-    if (user == account.end() || (!user->is_string() && !user->is_number_unsigned() &&
-                                  !user->is_number_integer())) {
-        error = "The account response has no user ID"; return false;
-    }
-    uint64_t account_id = 0;
-    try {
-        account_id = user->is_string() ? std::stoull(user->get<std::string>()) :
-            user->get<uint64_t>();
-    } catch (...) {
-        error = "The account response has an invalid user ID"; return false;
-    }
-    std::array<uint8_t, 8> little_endian{};
-    for (size_t index = 0; index < little_endian.size(); ++index)
-        little_endian[index] = static_cast<uint8_t>(account_id >> (index * 8));
-    result.psn_account_id = base64(little_endian.data(), little_endian.size());
+    result.psn_access_token = std::move(tokens.access_token);
+    result.psn_refresh_token = std::move(tokens.refresh_token);
+    result.psn_auth_token_expiry = expiry_string(tokens.expires_in);
+    result.psn_account_id = std::move(tokens.account_id);
     if (!valid_credentials(result)) { error = "The generated credentials are incomplete"; return false; }
     credentials = std::move(result);
     progress("Saving settings...");

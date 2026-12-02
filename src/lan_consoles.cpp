@@ -41,7 +41,7 @@ size_t move_console_selection(size_t index, size_t count, int dx, int dy) {
 
 ConsoleInput apply_console_key(const ConsolesFocus &focus, size_t count, ConsoleKey key) {
     ConsolesFocus next{clamp_index(focus.selected, count), focus.details_open && count > 0};
-    if (count == 0) return {next, false};
+    if (count == 0) return {next};
     if (next.details_open) {
         if (key == ConsoleKey::Cross) return {ConsolesFocus{next.selected, false}, true};
         if (key == ConsoleKey::Circle || key == ConsoleKey::Square) next.details_open = false;
@@ -59,6 +59,17 @@ ConsoleInput apply_console_key(const ConsolesFocus &focus, size_t count, Console
     return {next, false};
 }
 
+ConsoleInput apply_consoles_page_key(const ConsolesFocus &focus, size_t host_count,
+                                     ConsoleKey key) {
+    const size_t at = std::min(focus.selected, host_count);
+    const bool on_tile = at == host_count;
+    if (on_tile && key == ConsoleKey::Cross) return {ConsolesFocus{at, false}, false, true};
+    if (on_tile && key == ConsoleKey::Square) return {ConsolesFocus{at, false}, false, false};
+    if (on_tile || !focus.details_open)
+        return apply_console_key(ConsolesFocus{at, false}, host_count + 1, key);
+    return apply_console_key(ConsolesFocus{at, true}, host_count, key);
+}
+
 size_t first_visible_console(size_t selected, size_t count) {
     if (count == 0) return 0;
     const size_t row = clamp_index(selected, count) / kColumns;
@@ -68,11 +79,13 @@ size_t first_visible_console(size_t selected, size_t count) {
 
 std::vector<ConsoleCard> console_cards(const std::vector<LanHost> &hosts, const LanState &state,
                                        size_t selected, int64_t now,
-                                       const std::vector<HostPresence> &presence) {
+                                       const std::vector<HostPresence> &presence,
+                                       bool add_tile) {
     std::vector<ConsoleCard> cards;
     if (hosts.empty()) return cards;
-    const size_t focused = clamp_index(selected, hosts.size());
-    const size_t first = first_visible_console(focused, hosts.size());
+    const size_t slots = hosts.size() + (add_tile ? 1 : 0);
+    const size_t focused = clamp_index(selected, slots);
+    const size_t first = first_visible_console(focused, slots);
     const size_t end = std::min(hosts.size(), first + kConsoleVisibleCards);
     for (size_t index = first; index < end; ++index) {
         const LanHost &host = hosts[index];
@@ -80,6 +93,13 @@ std::vector<ConsoleCard> console_cards(const std::vector<LanHost> &hosts, const 
         cards.push_back(ConsoleCard{console_title(host), host.host, console_badge(host),
                                     format_last_used(last_used(state, host.mac), now),
                                     index == focused, live, presence_label(live)});
+    }
+    if (add_tile && hosts.size() < first + kConsoleVisibleCards) {
+        ConsoleCard tile;
+        tile.title = "Add a console";
+        tile.selected = focused == hosts.size();
+        tile.add = true;
+        cards.push_back(std::move(tile));
     }
     return cards;
 }
@@ -140,8 +160,8 @@ std::string hosts_notice(const LanHostsResult &hosts) {
 std::string consoles_empty_message(const std::string &local_ip, uint16_t port,
                                    const std::string &path) {
     const std::string address = local_ip.empty() ? "<PS5_IP>" : local_ip;
-    return "No consoles yet. Open http://" + address + ":" + std::to_string(port) + path +
-           " on your phone to add one.";
+    return "No consoles yet. Press X to add one here, or open http://" + address + ":" +
+           std::to_string(port) + path + " on your phone.";
 }
 
 } // namespace lanplay

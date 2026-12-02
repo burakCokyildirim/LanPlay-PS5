@@ -239,6 +239,14 @@ bool radio_ime_request_password(const char *dialog_title, const char *dialog_pla
                                user_data);
 }
 
+bool radio_ime_request_code(const char *dialog_title, const char *dialog_placeholder,
+                            radio_ime_result_fn callback, void *user_data)
+{
+    const uint32_t option = IME_OPTION_NO_AUTO_CAPITALIZATION | IME_OPTION_NO_LEARNING;
+    return request_with_option("", dialog_title, dialog_placeholder, option, 2, callback,
+                               user_data);
+}
+
 bool radio_ime_busy(void)
 {
     return requested || active;

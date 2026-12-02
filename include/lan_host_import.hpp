@@ -55,6 +55,9 @@ bool is_lan_ipv4(std::string_view text);
 // Base64 (standard or URL-safe alphabet, padding optional) that decodes to
 // exactly 8 bytes, in canonical form. Surrounding ASCII whitespace is ignored.
 std::optional<PsnAccountId> decode_psn_account_id(std::string_view text);
+// What a person may type: base64 for 8 bytes, or the numeric account ID (12 to
+// 20 digits, converted to 8 little-endian bytes like chiaki-ng does).
+std::optional<PsnAccountId> parse_account_text(std::string_view text);
 
 // Exactly eight ASCII digits ("01234567" is valid).
 std::optional<uint32_t> parse_regist_pin(std::string_view text);
@@ -63,8 +66,13 @@ std::optional<uint32_t> parse_regist_pin(std::string_view text);
 // kind throughout. lan_hosts.hpp's parse_mac is the lenient form (bare hex too).
 std::optional<MacAddress> parse_mac_text(std::string_view text);
 
-// POST /regist: {"host":"192.168.1.50","pin":"12345678","psn_account_id":"<base64>"}.
-Validated<RegistRequest> parse_regist_request(std::string_view body);
+// Size and nesting limits for a setup POST body; nullopt when it may be parsed.
+std::optional<ValidationError> check_setup_body(std::string_view body);
+
+// POST /regist: {"host":"192.168.1.50","pin":"12345678","psn_account_id":"<base64>"},
+// or "use_saved_account":true in place of psn_account_id (needs `saved`).
+Validated<RegistRequest> parse_regist_request(
+    std::string_view body, const std::optional<PsnAccountId> &saved = std::nullopt);
 
 // POST /hosts/import: a lan_hosts.json v1 document ({"version":1,"hosts":[...]})
 // with 1..kImportMaxHosts entries. All-or-nothing: one bad entry rejects the

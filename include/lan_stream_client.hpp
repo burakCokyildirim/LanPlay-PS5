@@ -2,6 +2,7 @@
 #pragma once
 
 #include "lan_hosts.hpp"
+#include "lan_psn_connect.hpp"
 #include "lan_settings.hpp"
 #include "radio_input.hpp"
 
@@ -18,6 +19,9 @@ struct LanStreamOptions {
     // Requested video (lan_video_profile of the stream settings). A zero
     // width means the defaults of LanStreamSettings for the host.
     LanVideoProfile video{};
+    // Set for a stream over the internet: a link with its control hole open.
+    // start() takes it over when it returns true.
+    std::shared_ptr<PsnLink> internet;
 };
 
 // Owns one local Remote Play session to a registered console. Modelled on
@@ -34,6 +38,11 @@ public:
 
     bool start(const LanHost &host, const LanStreamOptions &options);
     void stop();
+    // For internet streams, whose teardown needs the network: asks the session
+    // to end without blocking. active() turns false when it is done; call
+    // stop() then. False when there is nothing to end this way.
+    bool request_internet_stop();
+    bool internet_stop_pending() const;
     // Asks the console to enter Rest Mode over the live session; call stop()
     // afterwards. Returns false when no session is live or the send fails.
     bool request_rest_mode();

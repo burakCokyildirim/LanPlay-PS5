@@ -40,6 +40,8 @@ HostPresence presence_from_reply(ReplyState state) {
 // cannot grow the host list's strings.
 constexpr size_t kMaxHeaderValue = 64;
 
+constexpr std::string_view kProtocolVersionPs4 = "00020020";  // CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4
+
 } // namespace
 
 ReplyState reply_state_from_http_code(int code) {
@@ -89,8 +91,16 @@ std::optional<DiscoveryReply> parse_discovery_reply(std::string_view datagram, u
             reply.host_name = value;
         else if (equals_ignore_case(key, "device-discovery-protocol-version"))
             reply.protocol_version = value;
+        else if (equals_ignore_case(key, "system-version"))
+            reply.system_version = value;
     }
     return reply;
+}
+
+bool reply_is_ps5(const DiscoveryReply &reply) {
+    if (reply.host_type == "PS4") return false;
+    if (reply.host_type == "PS5") return true;
+    return reply.protocol_version != kProtocolVersionPs4;
 }
 
 std::optional<uint64_t> wake_credential(const std::array<uint8_t, kLanKeySize> &regist_key) {
@@ -344,7 +354,8 @@ bool DiscoveredConsoles::on_reply(const DiscoveryReply &reply, uint64_t now_ms) 
     entry.mac = *mac;
     entry.nickname = reply.host_name.substr(0, 64);
     entry.host = format_ipv4(reply.sender);
-    entry.ps5 = reply.host_type != "PS4";
+    entry.ps5 = reply_is_ps5(reply);
+    entry.system_version = reply.system_version;
     entry.state = reply.state;
     entry.last_seen_ms = now_ms;
     for (DiscoveredConsole &known : consoles_) {

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lan_stream_client.hpp"
+#include "lan_hevc_colour.hpp"
 #include "lan_quit_messages.hpp"
+#include "lan_psn_log_filter.hpp"
+#include "lan_touch.hpp"
 #include "app_log.hpp"
 #include "ps5_video_decoder.hpp"
 
@@ -38,6 +41,11 @@ constexpr unsigned kTouchLogLimit = 40;
 constexpr int kFallbackWaitSteps = 120;
 constexpr unsigned kFallbackWaitStepMs = 100;
 constexpr uint64_t kTouchMoveLogMs = 250;
+// A TV takes a moment to enter HDR after the first HDR buffers are shown.
+constexpr int kHdrDisplayWaitSteps = 30;
+constexpr unsigned kHdrDisplayWaitStepMs = 100;
+// Frames without a picture before HDR decoding counts as failed (3 s at 60 fps).
+constexpr unsigned kHdrFramesWithoutPicture = 180;
 
 constexpr uint64_t kHapticSummaryMs = 5000;
 constexpr int kHapticLoudPeak = 2048;  // ~8 on the 0-255 motor scale (radio_input floor)
@@ -125,6 +133,12 @@ void chiaki_log_event(ChiakiLogLevel level, const char *message, void *) {
     app_log_text("chiaki", event, " message=" + safe);
 }
 
+// Internet sessions log addresses and IDs at INFO and above.
+void chiaki_internet_log_event(ChiakiLogLevel level, const char *message, void *user) {
+    const std::string safe = filter_psn_log(message ? message : "");
+    if (!safe.empty()) chiaki_log_event(level, safe.c_str(), user);
+}
+
 void wipe(LanHost &host) {
     std::fill(host.regist_key.begin(), host.regist_key.end(), 0);
     std::fill(host.morning.begin(), host.morning.end(), 0);
@@ -138,6 +152,12 @@ struct LanStreamClient::Impl {
     std::atomic<int> quit_reason{-1};
     std::atomic<bool> login_pin{false};
     std::atomic<bool> exit_prompt{false};  // video frames are dropped, prompt shown
+    // HDR could not be shown: the running session is stopped and repeated in SDR.
+    std::atomic<bool> hdr_failed{false};
+    const char *hdr_failed_stage = "";    // valid while hdr_failed is set
+    const char *decoder_stage = "";       // what prepare_decoder() failed at
+    bool hdr_colour_checked = false;      // video callback only, reset between sessions
+    unsigned hdr_frames_without_picture = 0;
     bool show_stream_stats = false;
     bool forward_touchpad_touch = false;  // set in start(), read by send_pad() on the UI thread
     std::string status_text;
@@ -160,6 +180,11 @@ struct LanStreamClient::Impl {
     std::atomic<uint8_t> trigger_intensity{Strong};
     ChiakiThread worker{};
     bool worker_started = false;
+    // Internet stream: outlives the chiaki session, which uses its log.
+    std::shared_ptr<PsnLink> internet;
+    std::atomic<bool> internet_stopping{false};
+    ChiakiThread internet_stopper{};
+    bool internet_stopper_started = false;
     // Allocated by libchiaki (chiaki_session_new_ex) so the layout matches the
     // library build; see CLAUDE.md "Chiaki ABI".
     ChiakiSession *session = nullptr;
@@ -190,6 +215,11 @@ struct LanStreamClient::Impl {
             (void)radio_input_clear_trigger_effects();
             radio_input_end_haptics();
             self->quit_reason.store(static_cast<int>(value->quit.reason));
+            // chiaki reports a refused PSN registration as "stopped".
+            if (self->internet && value->quit.reason == CHIAKI_QUIT_REASON_STOPPED &&
+                !self->cancelled.load() && !self->login_pin.load() &&
+                !self->first_video_logged.load())
+                self->quit_reason.store(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED);
             const char *reason = chiaki_quit_reason_string(value->quit.reason);
             app_log_text("lan", "quit",
                          " code=" + std::to_string(static_cast<int>(value->quit.reason)) +
@@ -204,6 +234,11 @@ struct LanStreamClient::Impl {
             self->login_pin.store(true);
             self->set_status("Console user requires a login passcode (not supported yet)");
             self->stop_pending.store(true, std::memory_order_release);
+            break;
+        case CHIAKI_EVENT_HOLEPUNCH:
+            app_log("lan", "internet_data_punch", value->data_holepunch.finished ? 1 : 0);
+            self->set_status(value->data_holepunch.finished ? "Connected over the internet"
+                                                            : "Opening the stream connection");
             break;
         case CHIAKI_EVENT_NICKNAME_RECEIVED:
             app_log("lan", "nickname_received");
@@ -288,6 +323,31 @@ struct LanStreamClient::Impl {
             app_log("lan", "haptic_audio_failed", static_cast<int>(size));
     }
 
+    // ChiakiCtrl calls the display sink without checking it, so one must be set
+    // before the session starts. The console sends it while it shows something
+    // that cannot be streamed.
+    static void cant_display(void *, bool cant) {
+        app_log("lan", "cant_display", cant ? 1 : 0);
+    }
+
+    // Ends the session from a chiaki callback (the UI thread does the stop).
+    void request_hdr_fallback(const char *stage) {
+        if (hdr_failed.load()) return;
+        hdr_failed_stage = stage;
+        hdr_failed.store(true, std::memory_order_release);
+        stop_pending.store(true, std::memory_order_release);
+    }
+
+    // False when an HDR stream turns out not to be showable as HDR.
+    bool check_hdr_colour(const uint8_t *data, size_t size) {
+        if (hdr_colour_checked) return true;
+        const auto colour = hevc_colour(data, size);
+        if (!colour) return true;  // parameter sets not seen yet
+        hdr_colour_checked = true;
+        app_log_text("lan", "stream_colour", hevc_colour_log_detail(*colour));
+        return hdr_stream_supported(*colour);
+    }
+
     static bool video_sample(uint8_t *data, size_t size, int32_t lost, bool recovered,
                              void *user) {
         auto *self = static_cast<Impl *>(user);
@@ -296,6 +356,13 @@ struct LanStreamClient::Impl {
         std::lock_guard<std::mutex> decode_lock(self->decoder_mutex);
         // The exit prompt owns the screen; the stream ends right after it.
         if (self->exit_prompt.load()) return true;
+        if (self->profile.hdr) {
+            if (self->hdr_failed.load()) return true;
+            if (!self->check_hdr_colour(data, size)) {
+                self->request_hdr_fallback("colour");
+                return true;
+            }
+        }
         const uint32_t before = self->video_decoder.presented_frames();
         const bool success = self->video_decoder.submit(data, size, lost, recovered);
         if (success && self->video_decoder.presented_frames() > before &&
@@ -303,6 +370,9 @@ struct LanStreamClient::Impl {
             app_log("lan", "first_video_frame");
             self->set_status("Remote Play stream playing");
         }
+        if (self->profile.hdr && !self->first_video_logged.load() &&
+            ++self->hdr_frames_without_picture >= kHdrFramesWithoutPicture)
+            self->request_hdr_fallback("decode");
         return success;
     }
 
@@ -314,12 +384,36 @@ struct LanStreamClient::Impl {
         // Local Remote Play HEVC is rejected with OVERSIZE_DECODE (0x811d0302)
         // at the cloud default of 4; use the full AVC-sized DPB like PS4 cloud.
         video_decoder.set_max_dpb_frames(kDpbFrames);
+        video_decoder.set_hdr(profile.hdr);
+        decoder_stage = "decoder";
         if (!video_decoder.initialize(hevc, profile.width, profile.height, profile.max_fps)) {
             set_status(std::string("PS5 hardware decoder failed: ") + video_decoder.error());
             app_log("lan", "decoder_init_failed");
             return false;
         }
-        (void)video_decoder.start_loading(host.ps5 ? "Connecting to PS5" : "Connecting to PS4");
+        decoder_stage = "presenter";
+        const bool loading =
+            video_decoder.start_loading(host.ps5 ? "Connecting to PS5" : "Connecting to PS4");
+        return !profile.hdr || (loading && hdr_display_ready());
+    }
+
+    // The loading screen is already HDR, so whether the TV follows is known
+    // before the console is asked for an HDR stream.
+    bool hdr_display_ready() {
+        decoder_stage = "display";
+        for (int i = 0; i < kHdrDisplayWaitSteps && !cancelled.load(); ++i) {
+            if (video_decoder.display_hdr() == 1) return true;
+            SDL_Delay(kHdrDisplayWaitStepMs);
+        }
+        return false;
+    }
+
+    // prepare_decoder(), giving up HDR and then the resolution as needed.
+    bool prepare_decoder_with_fallback() {
+        while (!prepare_decoder()) {
+            release_decoder();
+            if (cancelled.load() || !fall_back(decoder_stage)) return false;
+        }
         return true;
     }
 
@@ -341,7 +435,9 @@ struct LanStreamClient::Impl {
         connect.video_profile.height = profile.height;
         connect.video_profile.max_fps = profile.max_fps;
         connect.video_profile.bitrate = profile.bitrate_kbps;
-        connect.video_profile.codec = profile.hevc ? CHIAKI_CODEC_H265 : CHIAKI_CODEC_H264;
+        connect.video_profile.codec = profile.hdr    ? CHIAKI_CODEC_H265_HDR
+                                      : profile.hevc ? CHIAKI_CODEC_H265
+                                                     : CHIAKI_CODEC_H264;
         connect.video_profile_auto_downgrade = true;
         connect.video_recovery_mode = CHIAKI_VIDEO_RECOVERY_MODE_IDR;
         connect.packet_loss_max = kPacketLossMax;
@@ -357,6 +453,12 @@ struct LanStreamClient::Impl {
         }
         ChiakiConnectInfo connect{};
         fill_connect_info(connect);
+        if (internet) {
+            // Owned by the chiaki session from here on, also when its init fails.
+            connect.holepunch_session = static_cast<ChiakiHolepunchSession>(internet->release());
+            static_assert(sizeof(connect.psn_account_id) == kPsnLinkAccountSize);
+            std::memcpy(connect.psn_account_id, internet->account_id.data(), kPsnLinkAccountSize);
+        }
         const ChiakiErrorCode init_error = chiaki_session_init(session, &connect, &log);
         std::memset(connect.regist_key, 0, sizeof(connect.regist_key));
         std::memset(connect.morning, 0, sizeof(connect.morning));
@@ -376,6 +478,10 @@ struct LanStreamClient::Impl {
         haptics_sink.user = this;
         haptics_sink.frame_cb = haptics_frame;
         chiaki_session_set_haptics_sink_ex(session, &haptics_sink);
+        ChiakiCtrlDisplaySink display_sink{};
+        display_sink.user = this;
+        display_sink.cantdisplay_cb = cant_display;
+        chiaki_session_ctrl_set_display_sink_ex(session, &display_sink);
         {
             std::lock_guard<std::mutex> lock(mutex);
             session_live = true;
@@ -385,7 +491,10 @@ struct LanStreamClient::Impl {
         const ChiakiErrorCode start_error = chiaki_session_start(session);
         app_log("lan", "session_start", static_cast<int>(start_error));
         if (start_error == CHIAKI_ERR_SUCCESS) {
-            if (cancelled.load()) chiaki_session_stop(session);
+            if (cancelled.load()) {
+                if (internet) internet->cancel();
+                chiaki_session_stop(session);
+            }
             chiaki_session_join(session);
             app_log("lan", "session_joined");
         } else {
@@ -407,54 +516,87 @@ struct LanStreamClient::Impl {
         chiaki_opus_decoder_fini(&opus);
     }
 
-    // True when the session ended by itself before any picture, for a reason a
-    // lower resolution could change (not "in use", asleep or a passcode).
+    // True when the session ended before any picture, for a reason a lower
+    // profile could change (not "in use", asleep or a passcode).
     bool session_refused_before_video() const {
         if (cancelled.load() || first_video_logged.load() || login_pin.load()) return false;
+        if (internet) return false;  // its PSN session is spent; connect again
+        if (hdr_failed.load(std::memory_order_acquire)) return true;
         const LanQuitKind kind = lan_quit_kind(quit_reason.load(), false);
         return kind == LanQuitKind::SessionFailed || kind == LanQuitKind::RemoteDisconnected ||
                kind == LanQuitKind::ConnectionLost || kind == LanQuitKind::RemotePlayCrashed ||
                kind == LanQuitKind::Generic;
     }
 
-    // 1440p and 2160p are experimental: drops this session to 1080p once.
-    bool fall_back_to_1080p(const char *stage) {
-        if (profile.height <= 1080) return false;
-        profile.width = 1920;
-        profile.height = 1080;
-        app_log_text("lan", "video_fallback", std::string(" height=1080 after=") + stage);
+    // HDR, 1440p and 2160p are experimental: each is given up once per stream.
+    bool fall_back(const char *stage) {
+        const auto next = lan_video_fallback(profile);
+        if (!next) return false;
+        if (profile.hdr)
+            app_log_text("lan", "hdr_fallback", std::string(" after=") + stage);
+        else
+            app_log_text("lan", "video_fallback", std::string(" height=1080 after=") + stage);
+        profile = *next;
         return true;
+    }
+
+    void reset_session_flags() {
+        quit_reason.store(-1);
+        hdr_failed.store(false);
+        stop_pending.store(false);
+        hdr_colour_checked = false;
+        hdr_frames_without_picture = 0;
+    }
+
+    // Prepares the next lower profile after a refused session; false if there
+    // is none, it cannot be decoded, or the user left meanwhile.
+    bool prepare_retry() {
+        const bool hdr = profile.hdr;
+        const char *stage =
+            hdr_failed.load(std::memory_order_acquire) ? hdr_failed_stage : "session";
+        if (!fall_back(stage)) return false;
+        release_decoder();
+        if (!prepare_decoder_with_fallback()) return false;
+        set_status(hdr ? "HDR failed - retrying without HDR"
+                       : "High resolution failed - retrying at 1080p");
+        for (int i = 0; i < kFallbackWaitSteps && !cancelled.load(); ++i)
+            SDL_Delay(kFallbackWaitStepMs);
+        return !cancelled.load();
     }
 
     void run() {
         app_log("lan", "worker_started");
-        if (!prepare_decoder()) {
-            release_decoder();
-            if (!fall_back_to_1080p("decoder") || !prepare_decoder()) {
-                release_decoder();
-                wipe(host);
-                running.store(false, std::memory_order_release);
-                return;
-            }
+        if (!prepare_decoder_with_fallback()) {
+            wipe(host);
+            if (internet) internet->close();
+            running.store(false, std::memory_order_release);
+            return;
         }
         // INFO and above only: VERBOSE would hexdump the session request.
         chiaki_log_init(&log, CHIAKI_LOG_INFO | CHIAKI_LOG_WARNING | CHIAKI_LOG_ERROR,
-                        chiaki_log_event, this);
+                        internet ? chiaki_internet_log_event : chiaki_log_event, this);
         run_session_with_audio();
-        if (session_refused_before_video() && fall_back_to_1080p("session")) {
-            release_decoder();
-            set_status("High resolution failed - retrying at 1080p");
-            for (int i = 0; i < kFallbackWaitSteps && !cancelled.load(); ++i)
-                SDL_Delay(kFallbackWaitStepMs);
-            if (!cancelled.load() && prepare_decoder()) {
-                quit_reason.store(-1);
-                run_session_with_audio();
-            }
+        while (session_refused_before_video() && prepare_retry()) {
+            reset_session_flags();
+            run_session_with_audio();
         }
         wipe(host);
         release_decoder();
+        // Closes the PSN session if no chiaki session took it over.
+        if (internet) internet->close();
         running.store(false, std::memory_order_release);
         app_log("lan", "worker_finished");
+    }
+
+    // The data channel punch and chiaki_session_stop can take seconds.
+    static void *run_internet_stop(void *user) {
+        auto *self = static_cast<Impl *>(user);
+        std::lock_guard<std::mutex> lock(self->mutex);
+        if (self->session_live && self->session) {
+            if (self->internet) self->internet->cancel();
+            chiaki_session_stop(self->session);
+        }
+        return nullptr;
     }
 
     static void *run_thread(void *user) {
@@ -481,6 +623,8 @@ bool LanStreamClient::start(const LanHost &host, const LanStreamOptions &options
         impl_->worker_started = false;
     }
     impl_->host = host;
+    impl_->internet = options.internet;
+    impl_->internet_stopping.store(false);
     impl_->profile = options.video.width ? options.video
                                          : lan_video_profile(LanStreamSettings{}, host.ps5);
     app_log_text("lan", "video_profile", lan_video_profile_log_detail(impl_->profile));
@@ -492,7 +636,7 @@ bool LanStreamClient::start(const LanHost &host, const LanStreamOptions &options
     impl_->first_video_logged.store(false);
     impl_->first_audio_logged.store(false);
     impl_->first_haptics_logged.store(false);
-    impl_->stop_pending.store(false);
+    impl_->reset_session_flags();
     impl_->exit_prompt.store(false);
     impl_->haptic_intensity.store(Strong);
     impl_->trigger_intensity.store(Strong);
@@ -511,6 +655,7 @@ bool LanStreamClient::start(const LanHost &host, const LanStreamOptions &options
     if (chiaki_thread_create(&impl_->worker, Impl::run_thread, impl_.get()) != CHIAKI_ERR_SUCCESS) {
         app_log("lan", "worker_start_failed");
         wipe(impl_->host);
+        impl_->internet.reset();  // still the caller's
         impl_->running.store(false);
         impl_->set_status("Could not start stream worker");
         return false;
@@ -522,6 +667,7 @@ bool LanStreamClient::start(const LanHost &host, const LanStreamOptions &options
 void LanStreamClient::stop() {
     if (impl_->worker_started) app_log("lan", "stop_requested");
     impl_->cancelled.store(true);
+    if (impl_->internet) (void)Impl::run_internet_stop(impl_.get());
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->session_live && impl_->session) chiaki_session_stop(impl_->session);
@@ -530,11 +676,30 @@ void LanStreamClient::stop() {
         chiaki_thread_join(&impl_->worker, nullptr);
         impl_->worker_started = false;
     }
+    if (impl_->internet_stopper_started) {
+        chiaki_thread_join(&impl_->internet_stopper, nullptr);
+        impl_->internet_stopper_started = false;
+    }
+    impl_->internet.reset();
     impl_->running.store(false);
     (void)radio_input_set_vibration(0, 0);
     (void)radio_input_clear_trigger_effects();
     if (impl_->audio_device) SDL_ClearQueuedAudio(impl_->audio_device);
 }
+
+bool LanStreamClient::request_internet_stop() {
+    if (!impl_->internet || !impl_->running.load()) return false;
+    if (impl_->internet_stopping.exchange(true)) return true;
+    app_log("lan", "internet_stop_requested");
+    impl_->cancelled.store(true);
+    impl_->internet_stopper_started =
+        chiaki_thread_create(&impl_->internet_stopper, Impl::run_internet_stop, impl_.get()) ==
+        CHIAKI_ERR_SUCCESS;
+    if (!impl_->internet_stopper_started) impl_->internet_stopping.store(false);
+    return impl_->internet_stopper_started;
+}
+
+bool LanStreamClient::internet_stop_pending() const { return impl_->internet_stopping.load(); }
 
 bool LanStreamClient::request_rest_mode() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -557,7 +722,9 @@ bool LanStreamClient::show_exit_prompt(const std::string &text) {
 bool LanStreamClient::active() const { return impl_->running.load(); }
 
 void LanStreamClient::poll() {
+    if (impl_->internet_stopping.load()) return;
     if (!impl_->stop_pending.exchange(false, std::memory_order_acq_rel)) return;
+    if (request_internet_stop()) return;
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->session_live && impl_->session) chiaki_session_stop(impl_->session);
 }
@@ -608,8 +775,8 @@ void LanStreamClient::send_pad(const radio_input_pad_state_t &pad) {
             radio_input_forwarded_touch_count(&pad, impl_->forward_touchpad_touch);
         for (uint8_t i = 0; i < touch_count && i < CHIAKI_CONTROLLER_TOUCHES_MAX; ++i) {
             state.touches[i].id = pad.touches[i].id;
-            state.touches[i].x = pad.touches[i].x;
-            state.touches[i].y = pad.touches[i].y;
+            state.touches[i].x = console_touch_x(pad.touches[i].x, impl_->host.ps5);
+            state.touches[i].y = console_touch_y(pad.touches[i].y, impl_->host.ps5);
         }
         state.gyro_x = pad.angular_velocity_x;
         state.gyro_y = pad.angular_velocity_y;
@@ -622,6 +789,7 @@ void LanStreamClient::send_pad(const radio_input_pad_state_t &pad) {
         state.orient_z = pad.orientation_z;
         state.orient_w = pad.orientation_w;
     }
+    if (impl_->internet_stopping.load()) return;  // the stopper may hold the mutex for long
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->session_live || !impl_->session) return;
     chiaki_session_set_controller_state(impl_->session, &state);

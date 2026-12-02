@@ -113,9 +113,11 @@ void details_show_address_and_mac_but_never_keys() {
 
 void empty_state_points_to_the_setup_page() {
     assert(consoles_empty_message("192.168.1.215", 9055) ==
-           "No consoles yet. Open http://192.168.1.215:9055 on your phone to add one.");
+           "No consoles yet. Press X to add one here, or open http://192.168.1.215:9055 on "
+           "your phone.");
     assert(consoles_empty_message("", 9055) ==
-           "No consoles yet. Open http://<PS5_IP>:9055 on your phone to add one.");
+           "No consoles yet. Press X to add one here, or open http://<PS5_IP>:9055 on your "
+           "phone.");
 }
 
 void counts_consoles() {
@@ -199,7 +201,47 @@ void cards_and_details_show_discovery_state() {
     assert(rows.front().label == "Status" && rows.front().value == "Ready");
 }
 
+void add_tile_follows_the_last_console() {
+    const std::vector<LanHost> one{host("PS5-STOCK", "192.168.1.223", true, 0xca)};
+    assert(console_cards(one, {}, 0, kNow).size() == 1);
+    std::vector<ConsoleCard> cards = console_cards(one, {}, 1, kNow, {}, true);
+    assert(cards.size() == 2 && !cards[0].add && !cards[0].selected);
+    assert(cards[1].add && cards[1].selected && cards[1].title == "Add a console");
+    assert(console_cards({}, {}, 0, kNow, {}, true).empty());  // the empty page has its own note
+    // Eight consoles fill the window; the tile scrolls in with its own row.
+    std::vector<LanHost> eight;
+    for (uint8_t index = 0; index < 8; ++index)
+        eight.push_back(host("PS5-" + std::to_string(index), "10.0.0.1", true, index));
+    cards = console_cards(eight, {}, 7, kNow, {}, true);
+    assert(cards.size() == 8 && !cards.back().add);
+    cards = console_cards(eight, {}, 8, kNow, {}, true);
+    assert(cards.size() == 5 && cards.front().title == "PS5-4" && cards.back().add &&
+           cards.back().selected);
+}
+
+void page_keys_reach_the_add_tile() {
+    const ConsoleInput tile = apply_consoles_page_key({1, false}, 2, ConsoleKey::Right);
+    assert(tile.focus.selected == 2 && !tile.add && !tile.stream);
+    const ConsoleInput add = apply_consoles_page_key(tile.focus, 2, ConsoleKey::Cross);
+    assert(add.add && !add.stream && add.focus.selected == 2);
+    assert(!apply_consoles_page_key(tile.focus, 2, ConsoleKey::Square).focus.details_open);
+    assert(apply_consoles_page_key(tile.focus, 2, ConsoleKey::Left).focus.selected == 1);
+    // Consoles keep their keys; the details sheet never opens for the tile.
+    assert(apply_consoles_page_key({1, false}, 2, ConsoleKey::Cross).stream);
+    const ConsoleInput details = apply_consoles_page_key({1, false}, 2, ConsoleKey::Square);
+    assert(details.focus.details_open);
+    assert(apply_consoles_page_key(details.focus, 2, ConsoleKey::Cross).stream);
+    assert(!apply_consoles_page_key({2, true}, 2, ConsoleKey::Left).focus.details_open);
+    // Empty page: Cross adds, nothing else happens.
+    assert(apply_consoles_page_key({}, 0, ConsoleKey::Cross).add);
+    const ConsoleInput moved = apply_consoles_page_key({}, 0, ConsoleKey::Right);
+    assert(moved.focus.selected == 0 && !moved.add && !moved.stream);
+    assert(!apply_consoles_page_key({}, 0, ConsoleKey::Square).focus.details_open);
+}
+
 int main() {
+    add_tile_follows_the_last_console();
+    page_keys_reach_the_add_tile();
     formats_last_used_relative_to_now();
     moves_selection_inside_the_grid();
     scrolls_one_row_at_a_time();

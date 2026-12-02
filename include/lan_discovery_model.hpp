@@ -42,6 +42,7 @@ struct DiscoveryReply {
     std::string host_type;         // "PS5" / "PS4"
     std::string host_name;
     std::string protocol_version;  // device-discovery-protocol-version
+    std::string system_version;    // system-version, e.g. "11508011"
 };
 
 // chiaki_discovery_srch_response_parse: HTTP 200 -> Ready, 620 -> Standby.
@@ -50,6 +51,9 @@ ReplyState reply_state_from_http_code(int code);
 // Parses a discovery datagram ("HTTP/1.1 620 Server Standby\nhost-id:..."),
 // following chiaki's http response parser. nullopt if it is not a response.
 std::optional<DiscoveryReply> parse_discovery_reply(std::string_view datagram, uint32_t sender);
+
+// By "host-type", else by the protocol version (chiaki_discovery_host_is_ps5).
+bool reply_is_ps5(const DiscoveryReply &reply);
 
 // Wake credential, as chiaki-ng's DiscoveryManager::SendWakeup computes it:
 // the ASCII regist key up to its first NUL, 1-8 hex digits, read with
@@ -155,7 +159,8 @@ struct DiscoveredConsole {
     LanMac mac{};
     std::string nickname;  // "host-name"
     std::string host;      // address it answered from, dotted quad
-    bool ps5 = true;       // "host-type" is not PS4
+    bool ps5 = true;       // reply_is_ps5()
+    std::string system_version;  // picks the registration target of a PS4
     ReplyState state = ReplyState::Unknown;
     uint64_t last_seen_ms = 0;
 

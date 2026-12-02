@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "lan_discovery_model.hpp"
 #include "lan_host_import.hpp"
 #include "lan_hosts.hpp"
 
@@ -82,7 +83,7 @@ std::string already_registered_message(const LanHost &existing);
 enum class RegistStart { Started, Busy, AlreadyRegistered, Full, Failed };
 
 // Registers one console with its Link Device PIN (chiaki_regist_start, target
-// PS5_1) on chiaki's regist thread. Every method is called from the UI thread
+// from regist_targets()) on chiaki's regist thread. Every method is called from the UI thread
 // except status(), which any thread may call. Implemented for PS5 builds only.
 class LanRegistWorker {
 public:
@@ -94,8 +95,10 @@ public:
     // `known` is the current host list: an address that is already in it is
     // refused with AlreadyRegistered, and a full list (kLanHostsMaxCount) with
     // Full, both before the PIN is used. Busy while an attempt is running or
-    // its host has not been saved yet. Only PS5 targets are registered.
-    RegistStart start(const RegistRequest &request, const std::vector<LanHost> &known);
+    // its host has not been saved yet. `discovered` decides the console type;
+    // an address that is not in it is tried as a PS5 first, then as a PS4.
+    RegistStart start(const RegistRequest &request, const std::vector<LanHost> &known,
+                      const std::vector<DiscoveredConsole> &discovered = {});
     void cancel();
     // Once per UI frame. Joins a finished attempt and, after a successful one,
     // returns the new host exactly once (state "saving"). The caller merges it

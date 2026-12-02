@@ -12,3 +12,13 @@ Every file edited under `third_party/` or `vendor/` must have a row here **befor
 | `third_party/chiaki-cloud/lib/src/takion.c` | 01 | Feedback history header byte 3 = event count less one (was 0/TODO); takes the packet's sequence number and event count. | `c938844a`, `bc397a72` |
 | `third_party/chiaki-cloud/lib/include/chiaki/takion.h` | 01 | `chiaki_takion_send_feedback_history` gains `event_count`. | `c938844a` |
 | `third_party/chiaki-cloud/lib/src/streamconnection.c` | 01 | LanPlay diagnostic, not upstream: trace unhandled Takion data types (stage 600+type) to find where trigger effects go. No behaviour change. | — |
+| `third_party/chiaki-cloud/lib/src/remote/holepunch.c` | internet | File taken from upstream unchanged. The fork waited forever, and could not be cancelled, when the PSN push websocket did not open; it also read a notification after handing it over and copied STUN host lines without a bound. Adds certificate chain recovery for push servers that send a leaf-only chain. | `5ada159a`, `df55652c`, `a138ab3d`, `81671b8b` |
+| `third_party/chiaki-cloud/lib/include/chiaki/remote/holepunch.h` | internet | Declaration that goes with the ported `holepunch.c` (`chiaki_holepunch_session_set_ws_fqdn_override`). File taken from upstream unchanged. | `5ada159a` |
+| `third_party/chiaki-cloud/lib/src/remote/stun.h` | internet | Bounds checks on STUN replies from the internet. File taken from upstream unchanged. | `473364ad`, `a7831ec0` |
+| `third_party/chiaki-cloud/lib/src/aia.c` | internet | New file, taken from upstream unchanged: certificate chain recovery used by `holepunch.c`. | `5ada159a`, `df55652c` |
+| `third_party/chiaki-cloud/lib/src/aia.h` | internet | New file, taken from upstream unchanged (see `aia.c`). | `5ada159a`, `df55652c` |
+| `third_party/chiaki-cloud/lib/src/aia_openssl.c` | internet | New file, taken from upstream unchanged (see `aia.c`). | `ad9af14c`, `df55652c` |
+| `third_party/chiaki-cloud/lib/src/common.c` | internet | `chiaki_lib_init` initializes the chain recovery cache. | `5ada159a` |
+| `third_party/chiaki-cloud/lib/CMakeLists.txt` | internet | Build `aia.c` and `aia_openssl.c`. | `5ada159a`, `ad9af14c` |
+| `third_party/chiaki-cloud/lib/src/ctrl.c` (rudp) | internet | Ctrl over rudp: one bad packet no longer ends the session, frame lengths are checked (the fork underflows on a short frame), and heartbeat replies are repeated. LAN ctrl is unchanged. | `65583ae2`, `02124454`, `ac7a2848`, `30ad76c9`, `728d2b60` |
+| `third_party/chiaki-cloud/lib/include/chiaki/ctrl.h` | internet | `heartbeat_rep_last_ms` for the ported ctrl change. | `02124454` |

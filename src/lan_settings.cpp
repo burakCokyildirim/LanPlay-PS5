@@ -59,12 +59,16 @@ constexpr ExitChoice kExitChoices[] = {
 
 // PS4 Pro streams 1080p at most; a base PS4 gets chiaki's 720p fallback.
 constexpr unsigned kPs4MaxHeight = 1080;
+// Where an experimental resolution falls back to.
+constexpr unsigned kFallbackWidth = 1920;
+constexpr unsigned kFallbackHeight = 1080;
 
 constexpr const char *kKeyVersion = "version";
 constexpr const char *kKeyResolution = "resolution";
 constexpr const char *kKeyFps = "fps";
 constexpr const char *kKeyBitrate = "bitrate_kbps";
 constexpr const char *kKeyCodec = "codec";
+constexpr const char *kKeyHdr = "hdr";
 constexpr const char *kKeyStatsOverlay = "stats_overlay";
 constexpr const char *kKeyTouchpadTouch = "touchpad_touch";
 constexpr const char *kKeyOnExit = "on_exit";
@@ -222,14 +226,27 @@ LanVideoProfile lan_video_profile(const LanStreamSettings &settings, bool ps5) {
     profile.max_fps = fps_choice(settings.fps).fps;
     profile.bitrate_kbps = bitrate_or_default(settings.bitrate_kbps);
     profile.hevc = ps5 && codec_choice(settings.codec).value == LanCodec::H265;
+    profile.hdr = profile.hevc && settings.hdr;
     return profile;
+}
+
+std::optional<LanVideoProfile> lan_video_fallback(const LanVideoProfile &profile) {
+    LanVideoProfile next = profile;
+    if (profile.hdr) {
+        next.hdr = false;
+        return next;
+    }
+    if (profile.height <= kFallbackHeight) return std::nullopt;
+    next.width = kFallbackWidth;
+    next.height = kFallbackHeight;
+    return next;
 }
 
 std::string lan_video_profile_log_detail(const LanVideoProfile &profile) {
     return " width=" + std::to_string(profile.width) + " height=" +
            std::to_string(profile.height) + " fps=" + std::to_string(profile.max_fps) +
            " kbps=" + std::to_string(profile.bitrate_kbps) +
-           " codec=" + (profile.hevc ? "hevc" : "h264");
+           " codec=" + (profile.hevc ? "hevc" : "h264") + (profile.hdr ? " hdr=1" : "");
 }
 
 LanStreamSettings lan_settings_step(const LanStreamSettings &settings, LanSettingField field,
@@ -249,6 +266,9 @@ LanStreamSettings lan_settings_step(const LanStreamSettings &settings, LanSettin
         break;
     case LanSettingField::Codec:
         next.codec = step_choice(kCodecs, settings.codec, kDefaults.codec, direction);
+        break;
+    case LanSettingField::Hdr:
+        next.hdr = !settings.hdr;
         break;
     case LanSettingField::StatsOverlay:
         next.stats_overlay = !settings.stats_overlay;
@@ -270,6 +290,7 @@ const char *lan_setting_label(LanSettingField field) {
     case LanSettingField::Fps: return "Frame rate";
     case LanSettingField::Bitrate: return "Bitrate";
     case LanSettingField::Codec: return "Video codec";
+    case LanSettingField::Hdr: return "HDR (experimental)";
     case LanSettingField::StatsOverlay: return "Show stream statistics";
     case LanSettingField::TouchpadTouch: return "Touchpad touch";
     case LanSettingField::OnExit: return "On exit (Options + Circle)";
@@ -289,6 +310,10 @@ std::string lan_setting_value_text(const LanStreamSettings &settings, LanSetting
         return std::to_string(bitrate_or_default(settings.bitrate_kbps) / 1000) + " Mbps";
     case LanSettingField::Codec:
         return codec_choice(settings.codec).label;
+    case LanSettingField::Hdr:
+        if (!settings.hdr) return "Off";
+        return codec_choice(settings.codec).value == LanCodec::H265 ? "On · needs an HDR TV"
+                                                                    : "On · needs H.265";
     case LanSettingField::StatsOverlay:
         return settings.stats_overlay ? "On" : "Off";
     case LanSettingField::TouchpadTouch:
@@ -328,6 +353,7 @@ LanSettingsResult parse_lan_settings(std::string_view json_text) {
     read_key(document, kKeyFps, settings.fps, read_fps, fallbacks);
     read_key(document, kKeyBitrate, settings.bitrate_kbps, read_bitrate, fallbacks);
     read_key(document, kKeyCodec, settings.codec, read_codec, fallbacks);
+    read_key(document, kKeyHdr, settings.hdr, read_bool, fallbacks);
     read_key(document, kKeyStatsOverlay, settings.stats_overlay, read_bool, fallbacks);
     read_key(document, kKeyTouchpadTouch, settings.touchpad_touch, read_bool, fallbacks);
     read_key(document, kKeyOnExit, settings.exit_action, read_exit, fallbacks);
@@ -351,6 +377,7 @@ std::string serialize_lan_settings(const LanStreamSettings &settings) {
     document[kKeyFps] = fps_choice(settings.fps).fps;
     document[kKeyBitrate] = bitrate_or_default(settings.bitrate_kbps);
     document[kKeyCodec] = codec_choice(settings.codec).name;
+    document[kKeyHdr] = settings.hdr;
     document[kKeyStatsOverlay] = settings.stats_overlay;
     document[kKeyTouchpadTouch] = settings.touchpad_touch;
     document[kKeyOnExit] = exit_choice(settings.exit_action).name;

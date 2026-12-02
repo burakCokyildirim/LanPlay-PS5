@@ -23,6 +23,12 @@ public:
     // (0 = codec default). LanPlay: local Remote Play HEVC needs more than
     // the low-latency cloud stream.
     void set_max_dpb_frames(int32_t frames);
+    // HDR for the next initialize(): HEVC Main10 decode, the BT.2020 PQ scanout
+    // and an HDR loading screen. Ignored for H.264.
+    void set_hdr(bool enabled);
+    // After start_loading(): 1 when the display runs in HDR, 0 in SDR, -1 when
+    // unknown. Logs the raw VideoOut status when the answer changes.
+    int display_hdr();
     void set_stream_stats_enabled(bool enabled);
     void update_stream_stats(uint64_t rtt_us, uint64_t feedback_send_delay_us,
                              uint64_t packets_received, uint64_t packets_lost);
