@@ -6,11 +6,7 @@ OPENGL_SDK := .deps/ps5-opengl/current
 # 1 builds the Cloud Play catalog, PSN setup and cloud streaming views (D-007);
 # the default LAN-only build compiles them out: make app LANPLAY_ENABLE_CLOUD=1
 LANPLAY_ENABLE_CLOUD ?= 0
-# 1 builds the experimental PSN features: "Play over the internet" and the
-# phone page's PSN sign-in for the account ID. Off by default: D-002 forbids
-# PSN sign-in on the jailbroken PS5 and D-009 is open; neither was tested on a console.
-LANPLAY_ENABLE_INTERNET ?= 0
-APP_DEFINITIONS := CLOUDPLAY_PS5=1 LANPLAY_ENABLE_CLOUD=$(LANPLAY_ENABLE_CLOUD) LANPLAY_ENABLE_INTERNET=$(LANPLAY_ENABLE_INTERNET) SDL_MAIN_HANDLED SDL_STATIC_LIB GL_GLEXT_PROTOTYPES=1
+APP_DEFINITIONS := CLOUDPLAY_PS5=1 LANPLAY_ENABLE_CLOUD=$(LANPLAY_ENABLE_CLOUD) SDL_MAIN_HANDLED SDL_STATIC_LIB GL_GLEXT_PROTOTYPES=1
 APP_INCLUDE_PATHS := $(OPENGL_SDK)/include include src third_party third_party/chiaki-cloud/lib/include build/chiaki-ps5/lib/include build/chiaki-ps5/lib/protobuf
 APP_STATIC_ARCHIVES := build/chiaki-ps5/lib/libchiaki.a build/json-c-ps5/libjson-c.a build/chiaki-ps5/third-party/nanopb/libprotobuf-nanopb.a build/chiaki-ps5/third-party/libjerasure.a build/chiaki-ps5/third-party/libgf_complete.a build/chiaki-ps5/_deps/miniupnpc-build/libminiupnpc.a build/obj/libemutls.a .deps/ps5-opengl/libps5opengl-group.a
 APP_IMPORT_STUBS := $(OPENGL_SDK)/lib/libSceAgc.so $(OPENGL_SDK)/lib/libSceAgcDriver.so
@@ -86,16 +82,11 @@ test:
 	@build/tests/test_lan_registration
 	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude -Ithird_party \
 		src/lan_setup_routes.cpp src/lan_host_import.cpp src/lan_regist.cpp src/lan_hosts.cpp \
-		src/lan_account.cpp src/psn_account_exchange.cpp \
 		src/storage_io.cpp src/app_log.cpp tests/test_lan_setup_routes.cpp -o build/tests/test_lan_setup_routes
 	@build/tests/test_lan_setup_routes
 	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Ithird_party \
 		src/psn_account_exchange.cpp tests/test_psn_account_exchange.cpp -o build/tests/test_psn_account_exchange
 	@build/tests/test_psn_account_exchange
-	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude -Ithird_party \
-		src/lan_account.cpp src/psn_account_exchange.cpp src/lan_host_import.cpp src/lan_hosts.cpp \
-		src/storage_io.cpp src/app_log.cpp tests/test_lan_account.cpp -o build/tests/test_lan_account
-	@build/tests/test_lan_account
 	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Ithird_party \
 		src/lan_add_console.cpp src/lan_host_import.cpp src/lan_hosts.cpp src/storage_io.cpp \
 		src/app_log.cpp tests/test_lan_add_console.cpp -o build/tests/test_lan_add_console
@@ -117,18 +108,9 @@ test:
 		src/lan_console_target.cpp src/lan_hosts.cpp src/storage_io.cpp tests/test_lan_ps4.cpp \
 		-o build/tests/test_lan_ps4
 	@build/tests/test_lan_ps4
-	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Ithird_party \
-		src/lan_psn_tokens.cpp src/lan_psn_auth.cpp src/credentials.cpp src/storage_io.cpp \
-		tests/test_lan_psn_tokens.cpp -o build/tests/test_lan_psn_tokens
-	@build/tests/test_lan_psn_tokens
 	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude \
-		src/lan_psn_log_filter.cpp tests/test_lan_psn_log_filter.cpp -o build/tests/test_lan_psn_log_filter
-	@build/tests/test_lan_psn_log_filter
-	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude -Ithird_party \
-		src/lan_internet_play.cpp src/lan_psn_connect.cpp src/lan_psn_auth.cpp src/lan_psn_tokens.cpp \
-		src/credentials.cpp src/storage_io.cpp src/app_log.cpp tests/test_lan_internet_play.cpp \
-		-o build/tests/test_lan_internet_play
-	@build/tests/test_lan_internet_play
+		src/lan_remote_log.cpp tests/test_lan_remote_log.cpp -o build/tests/test_lan_remote_log
+	@build/tests/test_lan_remote_log
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pthread -Isrc \
 		src/ps5_receive_timeout.c tests/test_ps5_receive_timeout.c -o build/tests/test_ps5_receive_timeout
 	@build/tests/test_ps5_receive_timeout

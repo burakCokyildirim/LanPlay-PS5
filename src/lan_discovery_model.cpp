@@ -40,6 +40,13 @@ HostPresence presence_from_reply(ReplyState state) {
 // cannot grow the host list's strings.
 constexpr size_t kMaxHeaderValue = 64;
 
+// Wait before looking a failing remote name up again: kRemoteResolveRetryMs,
+// doubled per further failure, at most kRemoteResolveIntervalMs.
+uint64_t lookup_retry_ms(unsigned failures) {
+    const unsigned doublings = std::min(failures > 0 ? failures - 1 : 0u, 3u);
+    return std::min(kRemoteResolveRetryMs << doublings, kRemoteResolveIntervalMs);
+}
+
 constexpr std::string_view kProtocolVersionPs4 = "00020020";  // CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4
 
 } // namespace
@@ -153,7 +160,8 @@ void DiscoveryModel::set_hosts(const std::vector<LanHost> &hosts, uint64_t now_m
         const auto previous = std::find_if(hosts_.begin(), hosts_.end(), [&](const Tracked &t) {
             return t.status.mac == host.mac;
         });
-        if (previous != hosts_.end()) {
+        const bool known = previous != hosts_.end();
+        if (known) {
             tracked = *previous;
         } else {
             tracked.window_ms = now_ms;
@@ -164,6 +172,19 @@ void DiscoveryModel::set_hosts(const std::vector<LanHost> &hosts, uint64_t now_m
         tracked.status.host = host.host;
         tracked.status.ps5 = host.ps5;
         tracked.address = parse_ipv4(host.host);
+        if (!known || tracked.remote_name != host.remote_host) {
+            // New or edited remote address: its old answers say nothing.
+            const auto literal = parse_ipv4(host.remote_host);
+            tracked.remote_name = host.remote_host;
+            tracked.remote_literal = literal.has_value();
+            tracked.remote_address =
+                literal && is_host_ipv4(*literal) ? literal : std::optional<uint32_t>{};
+            tracked.looked_up = false;
+            tracked.lookup_ok = false;
+            tracked.lookup_failures = 0;
+            tracked.lookup_ms = 0;
+            forget_remote_answers(tracked, now_ms);
+        }
         next.push_back(std::move(tracked));
     }
     hosts_ = std::move(next);
@@ -181,10 +202,28 @@ std::optional<size_t> DiscoveryModel::on_reply(const DiscoveryReply &reply, uint
     } else {
         for (size_t i = 0; i < hosts_.size() && !index; ++i)
             if (hosts_[i].address == reply.sender) index = i;
+        for (size_t i = 0; i < hosts_.size() && !index; ++i)
+            if (is_remote_sender(hosts_[i], reply.sender)) index = i;
     }
     if (!index) return std::nullopt;
 
-    Tracked &tracked = hosts_[*index];
+    const Tracked &tracked = hosts_[*index];
+    if (is_remote_sender(tracked, reply.sender)) {
+        on_remote_reply(*index, reply, now_ms, events);
+        return index;
+    }
+    // A console on a private network never answers from a public address
+    // (e.g. a late answer to a remote probe whose name has moved on since):
+    // no evidence for the LAN, and never a reason to heal its address.
+    if (tracked.address && is_private_ipv4(*tracked.address) && !is_private_ipv4(reply.sender))
+        return std::nullopt;
+    on_lan_reply(*index, reply, by_mac, now_ms, events);
+    return index;
+}
+
+void DiscoveryModel::on_lan_reply(size_t index, const DiscoveryReply &reply, bool by_mac,
+                                  uint64_t now_ms, std::vector<ModelEvent> &events) {
+    Tracked &tracked = hosts_[index];
     tracked.status.seen = true;
     tracked.status.last_seen_ms = now_ms;
     tracked.last_reply = reply.state;
@@ -205,7 +244,7 @@ std::optional<size_t> DiscoveryModel::on_reply(const DiscoveryReply &reply, uint
         tracked.status.host = format_ipv4(reply.sender);
         ModelEvent moved;
         moved.kind = ModelEvent::Kind::HostMoved;
-        moved.index = *index;
+        moved.index = index;
         moved.presence = tracked.status.presence;
         moved.mac = tracked.status.mac;
         moved.host = tracked.status.host;
@@ -214,20 +253,37 @@ std::optional<size_t> DiscoveryModel::on_reply(const DiscoveryReply &reply, uint
 
     if (tracked.status.presence == HostPresence::Waking) {
         // A console that is booting keeps answering Standby; only Ready ends it.
-        if (reply.state == ReplyState::Ready) {
-            tracked.status.wake = WakeResult::Succeeded;
-            set_presence(*index, HostPresence::Ready, events);
-            ModelEvent ready;
-            ready.kind = ModelEvent::Kind::HostReady;
-            ready.index = *index;
-            ready.presence = HostPresence::Ready;
-            ready.elapsed_ms = elapsed(now_ms, tracked.wake_started_ms);
-            events.push_back(ready);
-        }
+        if (reply.state == ReplyState::Ready) succeed_wake(index, false, now_ms, events);
     } else {
-        set_presence(*index, presence_from_reply(reply.state), events);
+        set_presence(index, settled(tracked, now_ms), events);
     }
-    return index;
+}
+
+void DiscoveryModel::on_remote_reply(size_t index, const DiscoveryReply &reply, uint64_t now_ms,
+                                     std::vector<ModelEvent> &events) {
+    Tracked &tracked = hosts_[index];
+    tracked.remote_seen = true;
+    tracked.remote_last_seen_ms = now_ms;
+    tracked.remote_last_reply = reply.state;
+    if (tracked.status.presence == HostPresence::Waking) {
+        if (reply.state == ReplyState::Ready) succeed_wake(index, true, now_ms, events);
+        return;
+    }
+    set_presence(index, settled(tracked, now_ms), events);
+}
+
+void DiscoveryModel::succeed_wake(size_t index, bool remote, uint64_t now_ms,
+                                  std::vector<ModelEvent> &events) {
+    Tracked &tracked = hosts_[index];
+    tracked.status.wake = WakeResult::Succeeded;
+    set_presence(index, Shown{HostPresence::Ready, remote}, events);
+    ModelEvent ready;
+    ready.kind = ModelEvent::Kind::HostReady;
+    ready.index = index;
+    ready.presence = HostPresence::Ready;
+    ready.remote = remote;
+    ready.elapsed_ms = elapsed(now_ms, tracked.wake_started_ms);
+    events.push_back(ready);
 }
 
 void DiscoveryModel::tick(uint64_t now_ms, std::vector<ModelEvent> &events) {
@@ -236,25 +292,39 @@ void DiscoveryModel::tick(uint64_t now_ms, std::vector<ModelEvent> &events) {
         if (tracked.status.presence == HostPresence::Waking) {
             if (elapsed(now_ms, tracked.wake_started_ms) < kWakeTimeoutMs) continue;
             tracked.status.wake = WakeResult::TimedOut;
-            set_presence(i, settled_presence(tracked, now_ms), events);
+            set_presence(i, settled(tracked, now_ms), events);
             ModelEvent timeout;
             timeout.kind = ModelEvent::Kind::WakeTimedOut;
             timeout.index = i;
             timeout.presence = tracked.status.presence;
+            timeout.remote = tracked.status.remote;
             events.push_back(timeout);
             continue;
         }
-        if (tracked.status.presence != HostPresence::Offline &&
-            settled_presence(tracked, now_ms) == HostPresence::Offline)
-            set_presence(i, HostPresence::Offline, events);
+        // Offline stays until an answer. Otherwise only the side the host
+        // shows going quiet changes it: to the other side's fresh state, or
+        // Offline (a stale state is never revived here).
+        if (tracked.status.presence == HostPresence::Offline) continue;
+        const HostPresence side = tracked.status.remote ? settled_remote(tracked, now_ms)
+                                                        : settled_presence(tracked, now_ms);
+        const bool quiet = tracked.status.remote
+                               ? side != HostPresence::Ready && side != HostPresence::Standby
+                               : side == HostPresence::Offline;
+        if (!quiet) continue;
+        Shown next = settled(tracked, now_ms);
+        if (next.presence == HostPresence::Unknown) next = Shown{HostPresence::Offline, false};
+        set_presence(i, next, events);
     }
 }
 
 bool DiscoveryModel::begin_wake(size_t index, uint64_t now_ms, std::vector<ModelEvent> &events) {
     if (index >= hosts_.size()) return false;
-    hosts_[index].status.wake = WakeResult::Pending;
-    hosts_[index].wake_started_ms = now_ms;
-    set_presence(index, HostPresence::Waking, events);
+    // Waking shows the route the wake takes (wake_target).
+    const auto target = wake_target(index);
+    Tracked &tracked = hosts_[index];
+    tracked.status.wake = WakeResult::Pending;
+    tracked.wake_started_ms = now_ms;
+    set_presence(index, Shown{HostPresence::Waking, target && target->remote}, events);
     return true;
 }
 
@@ -263,11 +333,19 @@ void DiscoveryModel::fail_wake(size_t index, uint64_t now_ms, std::vector<ModelE
     Tracked &tracked = hosts_[index];
     tracked.status.wake = WakeResult::Failed;
     if (tracked.status.presence == HostPresence::Waking)
-        set_presence(index, settled_presence(tracked, now_ms), events);
+        set_presence(index, settled(tracked, now_ms), events);
 }
 
 void DiscoveryModel::restart_window(uint64_t now_ms) {
-    for (Tracked &tracked : hosts_) tracked.window_ms = now_ms;
+    for (Tracked &tracked : hosts_) {
+        // An Offline host stays so until it answers; reviving its old state
+        // would show a console that went away while the stream ran.
+        if (tracked.status.presence == HostPresence::Offline) continue;
+        if (tracked.status.remote)
+            tracked.remote_window_ms = now_ms;
+        else
+            tracked.window_ms = now_ms;
+    }
 }
 
 std::vector<ProbeTarget> DiscoveryModel::probe_targets() const {
@@ -279,6 +357,86 @@ std::vector<ProbeTarget> DiscoveryModel::probe_targets() const {
             targets.push_back(target);
     }
     return targets;
+}
+
+std::vector<ProbeTarget> DiscoveryModel::remote_probe_targets(uint64_t now_ms) const {
+    std::vector<ProbeTarget> targets;
+    for (const Tracked &tracked : hosts_) {
+        if (!tracked.remote_address || !lan_quiet(tracked, now_ms)) continue;
+        if (tracked.address == *tracked.remote_address) continue;  // the LAN probe covers it
+        const ProbeTarget target{*tracked.remote_address, tracked.status.ps5};
+        if (std::find(targets.begin(), targets.end(), target) == targets.end())
+            targets.push_back(target);
+    }
+    return targets;
+}
+
+std::vector<RemoteLookup> DiscoveryModel::remote_lookups(uint64_t now_ms) const {
+    std::vector<RemoteLookup> lookups;
+    for (size_t i = 0; i < hosts_.size(); ++i) {
+        const Tracked &tracked = hosts_[i];
+        if (tracked.remote_name.empty() || tracked.remote_literal || !lan_quiet(tracked, now_ms))
+            continue;
+        if (tracked.looked_up &&
+            elapsed(now_ms, tracked.lookup_ms) < (tracked.lookup_ok
+                                                      ? kRemoteResolveIntervalMs
+                                                      : lookup_retry_ms(tracked.lookup_failures)))
+            continue;
+        lookups.push_back(RemoteLookup{i, tracked.remote_name});
+    }
+    return lookups;
+}
+
+void DiscoveryModel::forget_remote_answers(Tracked &tracked, uint64_t now_ms) {
+    tracked.remote_seen = false;
+    tracked.remote_last_seen_ms = 0;
+    tracked.remote_last_reply = ReplyState::Unknown;
+    tracked.remote_window_ms = now_ms;
+    if (!tracked.status.remote) return;
+    if (tracked.status.presence == HostPresence::Waking) tracked.status.wake = WakeResult::Failed;
+    tracked.status.presence = HostPresence::Unknown;
+    tracked.status.remote = false;
+}
+
+std::optional<bool> DiscoveryModel::set_remote_address(size_t index, const std::string &name,
+                                                       std::optional<uint32_t> address,
+                                                       uint64_t now_ms) {
+    if (index >= hosts_.size()) return std::nullopt;
+    Tracked &tracked = hosts_[index];
+    if (tracked.remote_literal || tracked.remote_name.empty() || tracked.remote_name != name)
+        return std::nullopt;
+    const bool first = !tracked.looked_up;
+    const bool was_ok = tracked.looked_up && tracked.lookup_ok;
+    tracked.looked_up = true;
+    tracked.lookup_ms = now_ms;
+    if (!address || !is_host_ipv4(*address)) {
+        tracked.lookup_ok = false;  // keeps probing the last address meanwhile
+        ++tracked.lookup_failures;
+        if (first || was_ok) return false;
+        return std::nullopt;
+    }
+    tracked.lookup_ok = true;
+    tracked.lookup_failures = 0;
+    const bool moved = tracked.remote_address != *address;
+    // The name points elsewhere now (a DDNS update): forget the old address.
+    if (moved && tracked.remote_address) forget_remote_answers(tracked, now_ms);
+    tracked.remote_address = *address;
+    if (moved || !was_ok) return true;
+    return std::nullopt;
+}
+
+bool DiscoveryModel::is_remote_address(uint32_t address) const {
+    return std::any_of(hosts_.begin(), hosts_.end(),
+                       [&](const Tracked &tracked) { return is_remote_sender(tracked, address); });
+}
+
+std::optional<WakeTarget> DiscoveryModel::wake_target(size_t index) const {
+    if (index >= hosts_.size()) return std::nullopt;
+    const Tracked &tracked = hosts_[index];
+    if (tracked.status.remote && tracked.remote_address)
+        return WakeTarget{*tracked.remote_address, true};
+    if (tracked.address && is_host_ipv4(*tracked.address)) return WakeTarget{*tracked.address, false};
+    return std::nullopt;
 }
 
 std::vector<HostStatus> DiscoveryModel::statuses() const {
@@ -297,15 +455,42 @@ HostPresence DiscoveryModel::settled_presence(const Tracked &tracked, uint64_t n
     return presence_from_reply(tracked.last_reply);
 }
 
-void DiscoveryModel::set_presence(size_t index, HostPresence presence,
-                                  std::vector<ModelEvent> &events) {
+HostPresence DiscoveryModel::settled_remote(const Tracked &tracked, uint64_t now_ms) const {
+    if (!tracked.remote_seen) return HostPresence::Unknown;
+    const uint64_t since = std::max(tracked.remote_last_seen_ms, tracked.remote_window_ms);
+    if (elapsed(now_ms, since) >= kDiscoveryOfflineAfterMs) return HostPresence::Offline;
+    return presence_from_reply(tracked.remote_last_reply);
+}
+
+DiscoveryModel::Shown DiscoveryModel::settled(const Tracked &tracked, uint64_t now_ms) const {
+    const HostPresence lan = settled_presence(tracked, now_ms);
+    if (lan == HostPresence::Ready || lan == HostPresence::Standby) return Shown{lan, false};
+    const HostPresence remote = settled_remote(tracked, now_ms);
+    if (remote == HostPresence::Ready || remote == HostPresence::Standby) return Shown{remote, true};
+    return Shown{lan, false};
+}
+
+bool DiscoveryModel::lan_quiet(const Tracked &tracked, uint64_t now_ms) const {
+    const uint64_t since = tracked.status.seen
+                               ? std::max(tracked.status.last_seen_ms, tracked.window_ms)
+                               : tracked.window_ms;
+    return elapsed(now_ms, since) >= kRemoteProbeAfterMs;
+}
+
+bool DiscoveryModel::is_remote_sender(const Tracked &tracked, uint32_t sender) const {
+    return tracked.remote_address && *tracked.remote_address == sender && tracked.address != sender;
+}
+
+void DiscoveryModel::set_presence(size_t index, Shown shown, std::vector<ModelEvent> &events) {
     HostStatus &status = hosts_[index].status;
-    if (status.presence == presence) return;
-    status.presence = presence;
+    if (status.presence == shown.presence && status.remote == shown.remote) return;
+    status.presence = shown.presence;
+    status.remote = shown.remote;
     ModelEvent event;
     event.kind = ModelEvent::Kind::Presence;
     event.index = index;
-    event.presence = presence;
+    event.presence = shown.presence;
+    event.remote = shown.remote;
     events.push_back(event);
 }
 

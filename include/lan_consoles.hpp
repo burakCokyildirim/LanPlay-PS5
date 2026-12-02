@@ -20,15 +20,46 @@ inline constexpr int kConsoleVisibleRows = 2;
 inline constexpr size_t kConsoleVisibleCards =
     static_cast<size_t>(kConsoleColumns) * static_cast<size_t>(kConsoleVisibleRows);
 
+// What discovery knows about one console right now (HostStatus of the
+// snapshot): its badge, and whether it was found at its remote address.
+struct ConsoleLive {
+    HostPresence presence = HostPresence::Unknown;
+    // Ready, Standby or Waking came from the remote address (LanHost::remote_host)
+    // because the console did not answer on this network.
+    bool remote = false;
+
+    ConsoleLive() = default;
+    ConsoleLive(HostPresence state, bool at_remote = false)  // NOLINT: implicit on purpose
+        : presence(state), remote(at_remote) {}
+};
+
+// Where Cross streams a console: its LAN address or its remote address.
+enum class ConsoleRoute : uint8_t { Lan, Remote };
+const char *console_route_name(ConsoleRoute route);  // "lan" / "remote"
+
+struct ConsoleAction {
+    ConsoleRoute route = ConsoleRoute::Lan;
+    bool wake_first = false;  // Rest Mode (or waking): wake through `route`, stream once Ready
+};
+
+// Cross on a console: the LAN when discovery found it there or has not heard
+// from it yet; its remote address when it was found there, or when it is
+// Offline on the LAN and has one (wake-and-play through it if it is in Rest
+// Mode); otherwise the LAN address anyway, as discovery may miss a console
+// that still streams.
+ConsoleAction choose_console_action(const LanHost &host, const ConsoleLive &live);
+
 struct ConsoleCard {
     std::string title;      // nickname, or "PS5 console" when the host has none
-    std::string address;    // IP or hostname from lan_hosts.json
+    std::string address;    // LAN address, or the remote one when found there
     std::string badge;      // "PS5" / "PS4"
     std::string last_used;  // "Used 2 h ago", "Never used"
     bool selected = false;
-    // Live state from discovery (phase 03): "Ready", "Standby", "Waking…".
+    // Live state from discovery (phase 03): "Ready", "Standby", "Waking…",
+    // with " · remote" when found at the remote address.
     HostPresence presence = HostPresence::Unknown;
     std::string presence_label;
+    bool remote = false;
     bool add = false;  // the "Add a console" tile after the last console
 };
 
@@ -47,12 +78,14 @@ enum class ConsoleKey { Left, Right, Up, Down, Cross, Square, Circle };
 
 struct ConsoleInput {
     ConsolesFocus focus;
-    bool stream = false;  // start the focused console
-    bool add = false;     // open the "Add a console" sheet
+    bool stream = false;       // start the focused console
+    bool add = false;          // open the "Add a console" sheet
+    bool edit_remote = false;  // edit the focused console's remote address
 };
 
-// One button press on the Consoles page: arrows move, Square opens/closes the
-// details sheet, Circle closes it, Cross streams (from the grid or the sheet).
+// One button press on the Consoles page: arrows move, Square opens the
+// details sheet and, in it, edits the remote address; Circle closes it, Cross
+// streams (from the grid or the sheet).
 [[nodiscard]] ConsoleInput apply_console_key(const ConsolesFocus &focus, size_t count,
                                              ConsoleKey key);
 
@@ -69,21 +102,22 @@ size_t move_console_selection(size_t index, size_t count, int dx, int dy);
 size_t first_visible_console(size_t selected, size_t count);
 
 // Cards for the visible window only.
-// `presence` is indexed like `hosts`; missing entries count as Unknown.
+// `live` is indexed like `hosts`; missing entries count as Unknown.
 // With `add_tile` the "Add a console" tile follows the last console.
 std::vector<ConsoleCard> console_cards(const std::vector<LanHost> &hosts, const LanState &state,
                                        size_t selected, int64_t now,
-                                       const std::vector<HostPresence> &presence = {},
+                                       const std::vector<ConsoleLive> &live = {},
                                        bool add_tile = false);
 
-// Details sheet rows: address, MAC, console type, last use. Keys are never part
-// of these rows.
+// Details sheet rows: status, address, remote address ("Not set"), MAC,
+// console type, last use. Keys are never part of these rows.
 std::vector<ConsoleDetail> console_details(const LanHost &host, const LanState &state,
-                                           int64_t now,
-                                           HostPresence presence = HostPresence::Unknown);
+                                           int64_t now, const ConsoleLive &live = {});
 
 // Badge text: "Searching…", "Ready", "Standby", "Offline", "Waking…".
 const char *presence_label(HostPresence presence);
+// The same with " · remote" for a console found at its remote address.
+std::string console_presence_label(const ConsoleLive &live);
 
 std::string console_title(const LanHost &host);
 std::string console_count_label(size_t count);

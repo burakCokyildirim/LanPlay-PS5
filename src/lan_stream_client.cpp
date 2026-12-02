@@ -2,7 +2,7 @@
 #include "lan_stream_client.hpp"
 #include "lan_hevc_colour.hpp"
 #include "lan_quit_messages.hpp"
-#include "lan_psn_log_filter.hpp"
+#include "lan_remote_log.hpp"
 #include "lan_touch.hpp"
 #include "app_log.hpp"
 #include "ps5_video_decoder.hpp"
@@ -133,12 +133,6 @@ void chiaki_log_event(ChiakiLogLevel level, const char *message, void *) {
     app_log_text("chiaki", event, " message=" + safe);
 }
 
-// Internet sessions log addresses and IDs at INFO and above.
-void chiaki_internet_log_event(ChiakiLogLevel level, const char *message, void *user) {
-    const std::string safe = filter_psn_log(message ? message : "");
-    if (!safe.empty()) chiaki_log_event(level, safe.c_str(), user);
-}
-
 void wipe(LanHost &host) {
     std::fill(host.regist_key.begin(), host.regist_key.end(), 0);
     std::fill(host.morning.begin(), host.morning.end(), 0);
@@ -147,7 +141,8 @@ void wipe(LanHost &host) {
 } // namespace
 
 struct LanStreamClient::Impl {
-    LanHost host;
+    LanHost host;  // `host.host` is the address connected to (the remote one for remote streams)
+    bool remote = false;      // set in start(): host.host is the remote address
     LanVideoProfile profile;  // set in start(): what the console is asked for
     std::atomic<int> quit_reason{-1};
     std::atomic<bool> login_pin{false};
@@ -180,11 +175,6 @@ struct LanStreamClient::Impl {
     std::atomic<uint8_t> trigger_intensity{Strong};
     ChiakiThread worker{};
     bool worker_started = false;
-    // Internet stream: outlives the chiaki session, which uses its log.
-    std::shared_ptr<PsnLink> internet;
-    std::atomic<bool> internet_stopping{false};
-    ChiakiThread internet_stopper{};
-    bool internet_stopper_started = false;
     // Allocated by libchiaki (chiaki_session_new_ex) so the layout matches the
     // library build; see CLAUDE.md "Chiaki ABI".
     ChiakiSession *session = nullptr;
@@ -203,6 +193,14 @@ struct LanStreamClient::Impl {
         status_text = std::move(value);
     }
 
+    // Remote streams: chiaki logs the address it connects to at INFO level.
+    // `host` does not change while a session runs.
+    static void remote_log_event(ChiakiLogLevel level, const char *message, void *user) {
+        const auto *self = static_cast<const Impl *>(user);
+        const std::string safe = redact_remote_log(message ? message : "", self->host.host);
+        chiaki_log_event(level, safe.c_str(), nullptr);
+    }
+
     static void event(ChiakiEvent *value, void *user) {
         auto *self = static_cast<Impl *>(user);
         switch (value->type) {
@@ -215,11 +213,6 @@ struct LanStreamClient::Impl {
             (void)radio_input_clear_trigger_effects();
             radio_input_end_haptics();
             self->quit_reason.store(static_cast<int>(value->quit.reason));
-            // chiaki reports a refused PSN registration as "stopped".
-            if (self->internet && value->quit.reason == CHIAKI_QUIT_REASON_STOPPED &&
-                !self->cancelled.load() && !self->login_pin.load() &&
-                !self->first_video_logged.load())
-                self->quit_reason.store(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED);
             const char *reason = chiaki_quit_reason_string(value->quit.reason);
             app_log_text("lan", "quit",
                          " code=" + std::to_string(static_cast<int>(value->quit.reason)) +
@@ -234,11 +227,6 @@ struct LanStreamClient::Impl {
             self->login_pin.store(true);
             self->set_status("Console user requires a login passcode (not supported yet)");
             self->stop_pending.store(true, std::memory_order_release);
-            break;
-        case CHIAKI_EVENT_HOLEPUNCH:
-            app_log("lan", "internet_data_punch", value->data_holepunch.finished ? 1 : 0);
-            self->set_status(value->data_holepunch.finished ? "Connected over the internet"
-                                                            : "Opening the stream connection");
             break;
         case CHIAKI_EVENT_NICKNAME_RECEIVED:
             app_log("lan", "nickname_received");
@@ -453,12 +441,6 @@ struct LanStreamClient::Impl {
         }
         ChiakiConnectInfo connect{};
         fill_connect_info(connect);
-        if (internet) {
-            // Owned by the chiaki session from here on, also when its init fails.
-            connect.holepunch_session = static_cast<ChiakiHolepunchSession>(internet->release());
-            static_assert(sizeof(connect.psn_account_id) == kPsnLinkAccountSize);
-            std::memcpy(connect.psn_account_id, internet->account_id.data(), kPsnLinkAccountSize);
-        }
         const ChiakiErrorCode init_error = chiaki_session_init(session, &connect, &log);
         std::memset(connect.regist_key, 0, sizeof(connect.regist_key));
         std::memset(connect.morning, 0, sizeof(connect.morning));
@@ -486,15 +468,16 @@ struct LanStreamClient::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             session_live = true;
         }
-        set_status("Connecting to " + (host.nickname.empty() ? host.host : host.nickname));
+        // A remote stream's host.host is the public address: never on screen.
+        const std::string target = !host.nickname.empty() ? host.nickname
+                                   : remote               ? std::string("the console")
+                                                          : host.host;
+        set_status("Connecting to " + target + (remote ? " (remote)" : ""));
         radio_input_begin_haptics();
         const ChiakiErrorCode start_error = chiaki_session_start(session);
         app_log("lan", "session_start", static_cast<int>(start_error));
         if (start_error == CHIAKI_ERR_SUCCESS) {
-            if (cancelled.load()) {
-                if (internet) internet->cancel();
-                chiaki_session_stop(session);
-            }
+            if (cancelled.load()) chiaki_session_stop(session);
             chiaki_session_join(session);
             app_log("lan", "session_joined");
         } else {
@@ -520,7 +503,6 @@ struct LanStreamClient::Impl {
     // profile could change (not "in use", asleep or a passcode).
     bool session_refused_before_video() const {
         if (cancelled.load() || first_video_logged.load() || login_pin.load()) return false;
-        if (internet) return false;  // its PSN session is spent; connect again
         if (hdr_failed.load(std::memory_order_acquire)) return true;
         const LanQuitKind kind = lan_quit_kind(quit_reason.load(), false);
         return kind == LanQuitKind::SessionFailed || kind == LanQuitKind::RemoteDisconnected ||
@@ -568,13 +550,12 @@ struct LanStreamClient::Impl {
         app_log("lan", "worker_started");
         if (!prepare_decoder_with_fallback()) {
             wipe(host);
-            if (internet) internet->close();
             running.store(false, std::memory_order_release);
             return;
         }
         // INFO and above only: VERBOSE would hexdump the session request.
         chiaki_log_init(&log, CHIAKI_LOG_INFO | CHIAKI_LOG_WARNING | CHIAKI_LOG_ERROR,
-                        internet ? chiaki_internet_log_event : chiaki_log_event, this);
+                        remote ? remote_log_event : chiaki_log_event, this);
         run_session_with_audio();
         while (session_refused_before_video() && prepare_retry()) {
             reset_session_flags();
@@ -582,21 +563,8 @@ struct LanStreamClient::Impl {
         }
         wipe(host);
         release_decoder();
-        // Closes the PSN session if no chiaki session took it over.
-        if (internet) internet->close();
         running.store(false, std::memory_order_release);
         app_log("lan", "worker_finished");
-    }
-
-    // The data channel punch and chiaki_session_stop can take seconds.
-    static void *run_internet_stop(void *user) {
-        auto *self = static_cast<Impl *>(user);
-        std::lock_guard<std::mutex> lock(self->mutex);
-        if (self->session_live && self->session) {
-            if (self->internet) self->internet->cancel();
-            chiaki_session_stop(self->session);
-        }
-        return nullptr;
     }
 
     static void *run_thread(void *user) {
@@ -614,8 +582,12 @@ LanStreamClient::~LanStreamClient() {
 }
 
 bool LanStreamClient::start(const LanHost &host, const LanStreamOptions &options) {
-    if (impl_->running.load() || host.host.empty()) return false;
-    app_log("lan", "start_requested");
+    const bool remote = options.remote;
+    if (impl_->running.load() || (remote ? host.remote_host : host.host).empty()) return false;
+    if (remote)
+        app_log_text("lan", "start_requested", " remote=1");
+    else
+        app_log("lan", "start_requested");
     app_log("lan", "touchpad_touch", options.forward_touchpad_touch ? 1 : 0);
     repeated_video_warnings.store(0);
     if (impl_->worker_started) {
@@ -623,8 +595,9 @@ bool LanStreamClient::start(const LanHost &host, const LanStreamOptions &options
         impl_->worker_started = false;
     }
     impl_->host = host;
-    impl_->internet = options.internet;
-    impl_->internet_stopping.store(false);
+    // Same session code either way: only the address chiaki connects to differs.
+    if (remote) impl_->host.host = host.remote_host;
+    impl_->remote = remote;
     impl_->profile = options.video.width ? options.video
                                          : lan_video_profile(LanStreamSettings{}, host.ps5);
     app_log_text("lan", "video_profile", lan_video_profile_log_detail(impl_->profile));
@@ -655,7 +628,6 @@ bool LanStreamClient::start(const LanHost &host, const LanStreamOptions &options
     if (chiaki_thread_create(&impl_->worker, Impl::run_thread, impl_.get()) != CHIAKI_ERR_SUCCESS) {
         app_log("lan", "worker_start_failed");
         wipe(impl_->host);
-        impl_->internet.reset();  // still the caller's
         impl_->running.store(false);
         impl_->set_status("Could not start stream worker");
         return false;
@@ -667,7 +639,6 @@ bool LanStreamClient::start(const LanHost &host, const LanStreamOptions &options
 void LanStreamClient::stop() {
     if (impl_->worker_started) app_log("lan", "stop_requested");
     impl_->cancelled.store(true);
-    if (impl_->internet) (void)Impl::run_internet_stop(impl_.get());
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->session_live && impl_->session) chiaki_session_stop(impl_->session);
@@ -676,30 +647,11 @@ void LanStreamClient::stop() {
         chiaki_thread_join(&impl_->worker, nullptr);
         impl_->worker_started = false;
     }
-    if (impl_->internet_stopper_started) {
-        chiaki_thread_join(&impl_->internet_stopper, nullptr);
-        impl_->internet_stopper_started = false;
-    }
-    impl_->internet.reset();
     impl_->running.store(false);
     (void)radio_input_set_vibration(0, 0);
     (void)radio_input_clear_trigger_effects();
     if (impl_->audio_device) SDL_ClearQueuedAudio(impl_->audio_device);
 }
-
-bool LanStreamClient::request_internet_stop() {
-    if (!impl_->internet || !impl_->running.load()) return false;
-    if (impl_->internet_stopping.exchange(true)) return true;
-    app_log("lan", "internet_stop_requested");
-    impl_->cancelled.store(true);
-    impl_->internet_stopper_started =
-        chiaki_thread_create(&impl_->internet_stopper, Impl::run_internet_stop, impl_.get()) ==
-        CHIAKI_ERR_SUCCESS;
-    if (!impl_->internet_stopper_started) impl_->internet_stopping.store(false);
-    return impl_->internet_stopper_started;
-}
-
-bool LanStreamClient::internet_stop_pending() const { return impl_->internet_stopping.load(); }
 
 bool LanStreamClient::request_rest_mode() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -722,9 +674,7 @@ bool LanStreamClient::show_exit_prompt(const std::string &text) {
 bool LanStreamClient::active() const { return impl_->running.load(); }
 
 void LanStreamClient::poll() {
-    if (impl_->internet_stopping.load()) return;
     if (!impl_->stop_pending.exchange(false, std::memory_order_acq_rel)) return;
-    if (request_internet_stop()) return;
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->session_live && impl_->session) chiaki_session_stop(impl_->session);
 }
@@ -789,7 +739,6 @@ void LanStreamClient::send_pad(const radio_input_pad_state_t &pad) {
         state.orient_z = pad.orientation_z;
         state.orient_w = pad.orientation_w;
     }
-    if (impl_->internet_stopping.load()) return;  // the stopper may hold the mutex for long
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->session_live || !impl_->session) return;
     chiaki_session_set_controller_state(impl_->session, &state);

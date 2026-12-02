@@ -79,6 +79,26 @@ void every_kind_has_one_line_text() {
     assert(unknown.kind == LanQuitKind::Generic && unknown.is_error);
 }
 
+// A stream to the remote address points at the port forwarding, not "this
+// network"; titles stay the README's.
+void remote_streams_get_remote_fixes() {
+    for (int value = 0; value <= kLastKind; ++value) {
+        const auto kind = static_cast<LanQuitKind>(value);
+        const LanQuitMessage lan = lan_quit_message(kind);
+        const LanQuitMessage remote = lan_quit_message(kind, true);
+        assert(remote.kind == kind && remote.is_error == lan.is_error);
+        assert(std::string(remote.title) == lan.title);
+        const std::string fix = remote.fix;
+        assert(!fix.empty() && fix.size() <= kLanQuitFixMaxChars && fix.back() == '.');
+        assert(fix.find("this network") == std::string::npos);
+    }
+    for (const LanQuitKind kind : {LanQuitKind::SessionFailed, LanQuitKind::ConnectionRefused})
+        assert(std::strstr(lan_quit_message(kind, true).fix, "port forwarding") != nullptr);
+    assert(std::strstr(lan_quit_message(LanQuitKind::ConnectionLost, true).fix, "internet") != nullptr);
+    assert(std::string(lan_quit_message(LanQuitKind::RemotePlayInUse, true).fix) ==
+           lan_quit_message(LanQuitKind::RemotePlayInUse).fix);
+}
+
 } // namespace
 
 int main() {
@@ -87,5 +107,6 @@ int main() {
     login_pin_wins();
     error_flag_matches_chiaki();
     every_kind_has_one_line_text();
+    remote_streams_get_remote_fixes();
     return 0;
 }

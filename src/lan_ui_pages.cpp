@@ -175,7 +175,7 @@ void LanUiPages::draw_details(const PaperFrame &frame, const cloudplay::CloudUiM
     DrawList &overlay = frame.overlay;
     overlay.rounded_rect({0, 0, hui::gfx::kVirtualWidth, hui::gfx::kVirtualHeight}, 0,
                          palette.black.with_alpha(0.58f));
-    const Rect sheet{560, 150, 800, 780};
+    const Rect sheet{460, 150, 1000, 780};
     overlay.shadow({sheet.x, sheet.y + 15, sheet.w, sheet.h}, 30, 50,
                    palette.black.with_alpha(0.65f));
     overlay.gradient_rect(sheet, 30, palette.paper, palette.paper_shade);
@@ -184,12 +184,16 @@ void LanUiPages::draw_details(const PaperFrame &frame, const cloudplay::CloudUiM
                   frame.fonts.display.font->fit(model.details_title, 38, sheet.w - 112),
                   sheet.x + 56, sheet.y + 124, 38, palette.ink);
 
-    constexpr float kRowH = 84.0f;
-    constexpr float kRowGap = 12.0f;
+    // The rows share the height five rows had, so the remote address fits too.
+    constexpr float kRowArea = 480.0f;
+    constexpr float kRowPitchMax = 96.0f;
+    constexpr float kRowGap = 10.0f;
     constexpr float kValueX = 236.0f;
+    const float pitch = std::min(
+        kRowPitchMax, kRowArea / static_cast<float>(std::max<std::size_t>(1, model.details.size())));
     float y = sheet.y + 168;
     for (const ConsoleDetail &row : model.details) {
-        const Rect line{sheet.x + 40, y, sheet.w - 80, kRowH};
+        const Rect line{sheet.x + 40, y, sheet.w - 80, pitch - kRowGap};
         overlay.bordered_rect(line, 16, palette.print.with_alpha(0.6f), 1.5f,
                               palette.ink.with_alpha(0.12f));
         hui::ui::text(overlay, frame.fonts.regular, row.label, line.x + 24, line.cy() + 8, 21,
@@ -197,18 +201,19 @@ void LanUiPages::draw_details(const PaperFrame &frame, const cloudplay::CloudUiM
         hui::ui::text(overlay, frame.fonts.semibold,
                       frame.fonts.semibold.font->fit(row.value, 26, line.w - kValueX - 24),
                       line.x + kValueX, line.cy() + 9, 26, palette.ink);
-        y += kRowH + kRowGap;
+        y += pitch;
     }
     hui::ui::paragraph(overlay, frame.fonts.regular,
                        "Registration keys stay on this PS5 and are never shown.", sheet.x + 56,
                        y + 22, 20, sheet.w - 112, 28, palette.ink_muted, 2);
 
-    std::array<hui::ui::Hint, 4> hints{};
+    std::array<hui::ui::Hint, 5> hints{};
     int hint_count = 0;
     hints[hint_count++] = {hui::ui::Button::cross, model.console_stream_hint.empty()
                                                        ? "Stream"
                                                        : model.console_stream_hint.c_str()};
     hints[hint_count++] = {hui::ui::Button::triangle, "Edit IP"};
+    hints[hint_count++] = {hui::ui::Button::square, "Remote address"};
     if (model.console_can_remove) hints[hint_count++] = {hui::ui::Button::options, "Remove"};
     hints[hint_count++] = {hui::ui::Button::circle, "Close"};
     hui::ui::HintLayout layout;
@@ -216,6 +221,10 @@ void LanUiPages::draw_details(const PaperFrame &frame, const cloudplay::CloudUiM
     layout.text_size = 22;
     layout.cy = sheet.y + sheet.h - 56;
     layout.item_gap = 42;
+    // Five hints: close the gaps rather than run past the sheet.
+    while (layout.item_gap > 18.0f &&
+           hui::ui::measure_hints(frame.fonts, hints.data(), hint_count, layout) > sheet.w - 112)
+        layout.item_gap -= 4.0f;
     if (model.showing_confirm) {
         draw_confirm(frame, model);
         return;

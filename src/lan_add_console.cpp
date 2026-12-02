@@ -151,17 +151,13 @@ void AddConsoleSheet::submit() {
         cloudplay::app_log("lan", "self_host_refused", kSelfHostRefusedOnSheet);
         return;
     }
-    const std::optional<PsnAccountId> account =
-        typed_account_ ? typed_account_ : saved();
-    if (!account) {
+    if (!typed_account_) {
         focus_ = AddField::Account;
         set_message(AddMessageKind::Error,
-                    hooks_.phone_signin
-                        ? "Enter the PSN account ID, or sign in on the phone page to fill it in."
-                        : "Enter the PSN account ID of the user signed in on that console.");
+                    "Enter the PSN account ID of the user signed in on that console.");
         return;
     }
-    request.psn_account_id = *account;
+    request.psn_account_id = *typed_account_;
     const std::optional<uint32_t> pin = parse_regist_pin(pin_);
     if (!pin) {
         focus_ = AddField::Pin;
@@ -201,12 +197,7 @@ void AddConsoleSheet::handle(AddKey key, uint64_t now_ms) {
         if (focus_ == AddField::Register) submit();
         else edit(focus_);
         break;
-    case AddKey::Square:
-        if (focus_ == AddField::Account && typed_account_ && saved()) {
-            typed_account_->fill(0);
-            typed_account_.reset();
-        }
-        break;
+    case AddKey::Square: break;
     case AddKey::Circle: close(); break;
     }
 }
@@ -300,12 +291,7 @@ std::string AddConsoleSheet::console_text() const {
 }
 
 std::string AddConsoleSheet::account_text() const {
-    if (typed_account_) return "Entered";
-    return saved() ? "Saved account" : "Not set";
-}
-
-std::optional<PsnAccountId> AddConsoleSheet::saved() const {
-    return hooks_.saved_account ? hooks_.saved_account() : std::nullopt;
+    return typed_account_ ? "Entered" : "Not set";
 }
 
 AddConsoleView AddConsoleSheet::view() const {
@@ -330,8 +316,6 @@ AddConsoleView AddConsoleSheet::view() const {
     view.cross_hint = focus_ == AddField::Register             ? "Register"
                       : focus_ == AddField::Console && !manual() ? "Next"
                                                                  : "Enter";
-    if (focus_ == AddField::Account && typed_account_ && saved())
-        view.square_hint = "Use saved account";
     return view;
 }
 

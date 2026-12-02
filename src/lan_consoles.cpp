@@ -21,7 +21,39 @@ const char *console_badge(const LanHost &host) {
     return host.ps5 ? "PS5" : "PS4";
 }
 
+// States a console can show at its remote address.
+bool answers(HostPresence presence) {
+    return presence == HostPresence::Ready || presence == HostPresence::Standby ||
+           presence == HostPresence::Waking;
+}
+
+// Found at the remote address, and still has one.
+bool shown_remote(const LanHost &host, const ConsoleLive &live) {
+    return live.remote && answers(live.presence) && !host.remote_host.empty();
+}
+
 } // namespace
+
+const char *console_route_name(ConsoleRoute route) {
+    return route == ConsoleRoute::Remote ? "remote" : "lan";
+}
+
+ConsoleAction choose_console_action(const LanHost &host, const ConsoleLive &live) {
+    if (answers(live.presence)) {
+        const ConsoleRoute route = shown_remote(host, live) ? ConsoleRoute::Remote : ConsoleRoute::Lan;
+        return ConsoleAction{route, live.presence != HostPresence::Ready};
+    }
+    // Offline on the LAN: the remote address. Not heard from yet: the LAN, as
+    // at home the public address only works with NAT loopback.
+    const bool remote = live.presence == HostPresence::Offline && !host.remote_host.empty();
+    return ConsoleAction{remote ? ConsoleRoute::Remote : ConsoleRoute::Lan, false};
+}
+
+std::string console_presence_label(const ConsoleLive &live) {
+    std::string label = presence_label(live.presence);
+    if (live.remote && answers(live.presence)) label += " \xC2\xB7 remote";
+    return label;
+}
 
 size_t move_console_selection(size_t index, size_t count, int dx, int dy) {
     if (count == 0) return 0;
@@ -44,7 +76,8 @@ ConsoleInput apply_console_key(const ConsolesFocus &focus, size_t count, Console
     if (count == 0) return {next};
     if (next.details_open) {
         if (key == ConsoleKey::Cross) return {ConsolesFocus{next.selected, false}, true};
-        if (key == ConsoleKey::Circle || key == ConsoleKey::Square) next.details_open = false;
+        if (key == ConsoleKey::Square) return {next, false, false, true};
+        if (key == ConsoleKey::Circle) next.details_open = false;
         return {next, false};
     }
     switch (key) {
@@ -79,7 +112,7 @@ size_t first_visible_console(size_t selected, size_t count) {
 
 std::vector<ConsoleCard> console_cards(const std::vector<LanHost> &hosts, const LanState &state,
                                        size_t selected, int64_t now,
-                                       const std::vector<HostPresence> &presence,
+                                       const std::vector<ConsoleLive> &live,
                                        bool add_tile) {
     std::vector<ConsoleCard> cards;
     if (hosts.empty()) return cards;
@@ -89,10 +122,14 @@ std::vector<ConsoleCard> console_cards(const std::vector<LanHost> &hosts, const 
     const size_t end = std::min(hosts.size(), first + kConsoleVisibleCards);
     for (size_t index = first; index < end; ++index) {
         const LanHost &host = hosts[index];
-        const HostPresence live = index < presence.size() ? presence[index] : HostPresence::Unknown;
-        cards.push_back(ConsoleCard{console_title(host), host.host, console_badge(host),
-                                    format_last_used(last_used(state, host.mac), now),
-                                    index == focused, live, presence_label(live)});
+        const ConsoleLive state_now = index < live.size() ? live[index] : ConsoleLive{};
+        const bool remote = shown_remote(host, state_now);
+        ConsoleCard card{console_title(host), remote ? host.remote_host : host.host,
+                         console_badge(host), format_last_used(last_used(state, host.mac), now),
+                         index == focused, state_now.presence,
+                         console_presence_label(ConsoleLive{state_now.presence, remote})};
+        card.remote = remote;
+        cards.push_back(std::move(card));
     }
     if (add_tile && hosts.size() < first + kConsoleVisibleCards) {
         ConsoleCard tile;
@@ -105,10 +142,11 @@ std::vector<ConsoleCard> console_cards(const std::vector<LanHost> &hosts, const 
 }
 
 std::vector<ConsoleDetail> console_details(const LanHost &host, const LanState &state,
-                                           int64_t now, HostPresence presence) {
+                                           int64_t now, const ConsoleLive &live) {
     return {
-        {"Status", presence_label(presence)},
+        {"Status", console_presence_label(ConsoleLive{live.presence, shown_remote(host, live)})},
         {"Address", host.host},
+        {"Remote address", host.remote_host.empty() ? "Not set" : host.remote_host},
         {"MAC address", format_mac(host.mac)},
         {"Console", console_badge(host)},
         {"Last used", format_last_used(last_used(state, host.mac), now)},

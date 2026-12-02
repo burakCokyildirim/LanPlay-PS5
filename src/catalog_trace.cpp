@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app_log.hpp"
-#include "http_trace_quiet.hpp"
 
 #if CLOUDPLAY_PS5
 #include <curl/curl.h>
@@ -120,7 +119,6 @@ extern "C" void cloudplay_psn_http_unlock(void) {
 }
 
 extern "C" void cloudplay_http_request(int id, const char *method, const char *url) {
-    if (cloudplay::HttpTraceQuiet::active()) return;
     std::string host;
     if (url) {
         const std::string_view address(url);
@@ -142,7 +140,7 @@ extern "C" void cloudplay_http_request(int id, const char *method, const char *u
 }
 
 extern "C" void cloudplay_http_debug(int id, int kind, const char *data, size_t size) {
-    if (!data || size == 0 || cloudplay::HttpTraceQuiet::active()) return;
+    if (!data || size == 0) return;
     const auto component = request_name(id);
     // libcurl may deliver multiple lines per callback. Each line is filtered
     // before it reaches the persistent log; request/response bodies are omitted.
@@ -165,7 +163,6 @@ extern "C" void cloudplay_http_debug(int id, int kind, const char *data, size_t 
 }
 
 extern "C" void cloudplay_http_detail(int id, const char *event, const char *detail) {
-    if (cloudplay::HttpTraceQuiet::active()) return;
     const auto component = request_name(id);
     cloudplay::app_log_text(component.c_str(), event ? event : "detail",
         " value=" + safe_value(detail ? detail : ""));
@@ -173,7 +170,6 @@ extern "C" void cloudplay_http_detail(int id, const char *event, const char *det
 
 extern "C" void cloudplay_http_response(int id, long status,
     const char *body, size_t body_size) {
-    if (cloudplay::HttpTraceQuiet::active()) return;
     const auto component = request_name(id);
     cloudplay::app_log_text(component.c_str(), "response",
         " status=" + std::to_string(status) + " body_bytes=" +

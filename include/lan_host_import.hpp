@@ -69,14 +69,13 @@ std::optional<MacAddress> parse_mac_text(std::string_view text);
 // Size and nesting limits for a setup POST body; nullopt when it may be parsed.
 std::optional<ValidationError> check_setup_body(std::string_view body);
 
-// POST /regist: {"host":"192.168.1.50","pin":"12345678","psn_account_id":"<base64>"},
-// or "use_saved_account":true in place of psn_account_id (needs `saved`).
-Validated<RegistRequest> parse_regist_request(
-    std::string_view body, const std::optional<PsnAccountId> &saved = std::nullopt);
+// POST /regist: {"host":"192.168.1.50","pin":"12345678","psn_account_id":"<base64>"}.
+Validated<RegistRequest> parse_regist_request(std::string_view body);
 
 // POST /hosts/import: a lan_hosts.json v1 document ({"version":1,"hosts":[...]})
 // with 1..kImportMaxHosts entries. All-or-nothing: one bad entry rejects the
-// body. Entries need a non-zero MAC, an IPv4 host and 32-hex-digit keys.
+// body. Entries need a non-zero MAC, an IPv4 host and 32-hex-digit keys; an
+// optional "remote_host" must pass normalize_remote_address (or be empty).
 Validated<std::vector<LanHost>> parse_hosts_import(std::string_view body);
 
 struct MergeResult {
@@ -87,7 +86,8 @@ struct MergeResult {
 };
 
 // Returns `existing` with `incoming` merged in by MAC. A replaced entry keeps
-// its position and its nickname when the incoming one is empty.
+// its position, and its nickname and remote address when the incoming ones
+// are empty.
 MergeResult merge_hosts_by_mac(const std::vector<LanHost> &existing,
                                const std::vector<LanHost> &incoming);
 

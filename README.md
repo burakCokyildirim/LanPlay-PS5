@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/burakCokyildirim/LanPlay-PS5/releases/latest"><img src="https://img.shields.io/github/v/release/burakCokyildirim/LanPlay-PS5?color=f3c14b&label=download" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/video-1080p60%20HEVC-2a1a78" alt="1080p60 HEVC">
-  <img src="https://img.shields.io/badge/network-LAN-2a1a78" alt="LAN only">
+  <img src="https://img.shields.io/badge/network-LAN%20%2B%20remote-2a1a78" alt="LAN and remote">
   <img src="https://img.shields.io/badge/license-GPL--3.0-2a1a78" alt="GPL-3.0">
 </p>
 
@@ -13,7 +13,7 @@
 |:---:|:---:|
 | ![Consoles page](docs/images/consoles.jpg) | ![Settings page](docs/images/settings.jpg) |
 
-> **0.2.0-beta.1 (pre-release, untested on a console):** PIN registration on the PS5 itself, opt-in HDR (experimental), PS4 host fixes, and a crash fix for consoles that cannot display content. Internet play and PSN sign-in exist in the source but are compiled out. Stable: [v0.1.1](https://github.com/burakCokyildirim/LanPlay-PS5/releases/tag/v0.1.1).
+> **0.2.0-beta.2 (pre-release, untested on a console):** play away from home through port forwarding or a VPN, with no PSN sign-in anywhere; PIN registration on the PS5 itself, opt-in HDR (experimental), PS4 host fixes, and a crash fix for consoles that cannot display content. Stable: [v0.1.1](https://github.com/burakCokyildirim/LanPlay-PS5/releases/tag/v0.1.1).
 
 ## How it works
 
@@ -28,6 +28,7 @@
 | 🌙 **Wake and play** | Starts a console that is in Rest Mode |
 | 📱 **Phone setup** | Link with a PIN, or import from chiaki-ng |
 | 🔎 **Discovery** | Finds consoles and follows IP changes |
+| 🌍 **Away from home** | Port forwarding or a VPN, no PSN sign-in |
 
 ## Start in three steps
 
@@ -40,7 +41,7 @@
 | **Options + Circle** | End the stream |
 | **Options + Triangle** | PS button on the streamed console |
 
-> Early release, tested on one pair of consoles. LAN only. The host tested so far refuses 1440p; LanPlay then falls back to 1080p.
+> Early release, tested on one pair of consoles on one home network. Away from home it needs port forwarding or a VPN ([Play away from home](#play-away-from-home), not yet tested on a console). The host tested so far refuses 1440p; LanPlay then falls back to 1080p.
 
 ## Details
 
@@ -126,7 +127,7 @@ The Consoles page shows each host as *Ready*, *Standby* (Rest Mode) or
 |---|---|
 | Cross | Start streaming. A host in Rest Mode is woken first. |
 | Triangle | Wake a host from Rest Mode without streaming. |
-| Square | Details: address, edit the IP, remove. Keys are never shown. |
+| Square | Details: addresses, edit the IP (Triangle) or the remote address (Square), remove (Options). Keys are never shown. |
 
 #### Controls while streaming
 
@@ -158,6 +159,68 @@ file falls back to the defaults.
 </details>
 
 <details>
+<summary><b id="play-away-from-home">Play away from home</b></summary>
+
+LanPlay can stream a console at home while the client PS5 is somewhere else,
+the way chiaki-ng's manual remote connection works: the home router forwards
+the console's Remote Play ports and LanPlay connects to the home's public
+address with the keys registered at home. Nobody signs in to PSN on the
+jailbroken PS5.
+
+1. **Add the console at home first** (PIN or chiaki-ng import). Its keys work
+   from anywhere.
+2. **Give the console a fixed address** in the router: a DHCP reservation (or
+   a static IP), so the forwarding rules keep pointing at it.
+3. **Forward the ports** on the home router to that address:
+
+   | Host | Ports |
+   |---|---|
+   | PS5 | TCP+UDP 9295, UDP 9296, UDP 9297, UDP 9302 |
+   | PS4 | UDP 987, TCP+UDP 9295, UDP 9296, UDP 9297 |
+
+4. **Find the home's public address:** the router's WAN address, or any
+   "what is my IP" site opened at home. If it changes from time to time, use
+   a dynamic DNS (DDNS) name from the router or a DDNS service instead.
+5. **Enter it on the PS5:** on the Consoles page, Square on the console, then
+   Square (*Remote address*). Type the public IPv4 address or the DDNS name;
+   an empty field removes it. A chiaki-ng import brings a manual remote
+   connection along, and the setup page lets you check it first.
+
+When the console does not answer on the local network, LanPlay looks for it
+at the remote address: after a few seconds the card shows *Ready · remote* or
+*Standby · remote*, and Cross wakes it if needed and streams through it. Until
+then Cross tries the local network. A PS5 is found and woken
+through the forwarded UDP 9302. A PS4 is usually not found remotely, but
+Cross still connects to its remote address.
+
+**Test from outside the home:** put the client PS5 on a phone's hotspot
+(mobile data). A test from inside the home can fail even when everything is
+set up right, because many routers do not support NAT loopback (reaching
+their own public address from inside).
+
+**If it does not work,** check the forwarding and the address first. Many
+providers use carrier-grade NAT (CGNAT): the router's WAN address is then not
+public (often 100.64.x.x to 100.127.x.x) and forwarded ports never arrive.
+Ask the provider for a public IPv4 address, or run a VPN into the home
+network (for example WireGuard on the router or a small computer), connect
+the client PS5's network to it and enter the console's address inside that
+VPN as the remote address.
+
+**Security:** forwarding exposes the console's Remote Play ports to the
+internet. A session still needs the registration keys, which only the
+devices you registered have, but anyone can see that a console answers at
+your address. Remove the forwarding when you no longer need it; a VPN
+exposes nothing. The remote address never appears in LanPlay's log.
+
+**The PSN account ID, without signing in on the PS5:** PIN registration asks
+for the account ID of the user on the host. Import the console from chiaki-ng
+instead (no account ID needed), or sign in to PSN in chiaki-ng on a computer
+(*Register Console › PSN Account-ID › Get Account ID*) and type the ID it
+shows on the setup page.
+
+</details>
+
+<details>
 <summary><b>Troubleshooting</b></summary>
 
 When a stream ends with an error, LanPlay shows one of these messages. The code
@@ -180,13 +243,14 @@ Other problems:
 
 - **The host shows Offline or is missing.** Both consoles must be on the same
   network and subnet. Check the host's IP address in its network settings and
-  enter it in the console's details.
+  enter it in the console's details. Away from home, see
+  [Play away from home](#play-away-from-home).
 - **Black screen or a decoder error.** Go back to 1080p and H.265 in the stream
   settings.
 - **Reporting a bug.** LanPlay writes `/download0/debug.log`. While LanPlay is
   open, FTP shows it as
-  `/mnt/sandbox/PPSA99720_000/download0/debug.log`. The log never contains registration keys or
-  PINs. Do not share `lan_hosts.json`.
+  `/mnt/sandbox/PPSA99720_000/download0/debug.log`. The log never contains registration keys,
+  PINs or the remote address. Do not share `lan_hosts.json`.
 
 </details>
 

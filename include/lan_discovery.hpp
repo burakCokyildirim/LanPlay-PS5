@@ -5,6 +5,14 @@
 // tells which probe it answers (STATUS.md A3). Unicast keeps the states right
 // when broadcast does not work.
 //
+// Remote address (LanHost::remote_host): a console that has not answered on
+// the LAN for kRemoteProbeAfterMs is also probed there, through the home
+// router's forwarded 9302 (987 for PS4). Names are resolved on the worker
+// thread (DiscoveryOptions::resolve, never under a lock) and looked up again
+// every kRemoteResolveIntervalMs. Remote replies set HostStatus::remote and a
+// wake goes the same way; they never heal or rewrite the LAN address and are
+// never offered to the setup page.
+//
 // UI thread usage (all calls are non-blocking except stop()):
 //   service.start(load_lan_hosts().hosts);      // Consoles view first shown
 //   auto snap = service.snapshot();              // every frame or so
@@ -16,8 +24,9 @@
 // discovery_paused, discovery_resumed, discovery_socket_failed,
 // discovery_broadcast_send, discovery_broadcast_ok, discovery_probe_failed,
 // discovery_unregistered_console, discovery_socket_error, host_state, wake_sent, wake_dropped, wake_invalid_key, wake_invalid_address,
-// host_ready, wake_timeout, host_ip_updated. No event carries an IP address,
-// a MAC or key material.
+// host_ready, wake_timeout, host_ip_updated, remote_lookup. No event carries
+// an IP address, a MAC, a remote name or key material: the remote side shows
+// only as " remote=1".
 #pragma once
 
 #include "lan_discovery_model.hpp"
@@ -66,6 +75,9 @@ public:
 
 // chiaki-backed transport; only built into the PS5 app.
 std::unique_ptr<DiscoveryTransport> make_chiaki_discovery_transport();
+// IPv4 of a DNS name through getaddrinfo (the socket shim's resolver);
+// blocks for up to its timeout. Only built into the PS5 app.
+std::optional<uint32_t> resolve_ipv4_name(const std::string &name);
 
 struct DiscoveryOptions {
     std::string hosts_path = kLanHostsPath;  // IP healing rewrites this file
@@ -73,6 +85,10 @@ struct DiscoveryOptions {
     std::function<uint64_t()> clock;
     // Default: make_chiaki_discovery_transport() on PS5, none on host builds.
     std::function<std::unique_ptr<DiscoveryTransport>()> transport_factory;
+    // Remote name -> IPv4 (host byte order), blocking; called on the worker
+    // thread only. Default: resolve_ipv4_name on PS5, none (no answer) on
+    // host builds.
+    std::function<std::optional<uint32_t>(const std::string &name)> resolve;
     // Default: cloudplay::app_log_text("lan", event, detail).
     std::function<void(const char *event, const std::string &detail)> log;
     // Longest receive wait per worker iteration; bounds pause/wake latency.
@@ -112,7 +128,8 @@ public:
     // This PS5's own address (host byte order, 0 = unknown). Its own replies
     // and loopback senders are ignored, so it is never listed or matched.
     void set_self_address(uint32_t address);
-    // Queues a WAKEUP for host `index`. The snapshot shows Waking/Pending at
+    // Queues a WAKEUP for host `index`, to its LAN address or, while it shows
+    // at its remote address, to that one. The snapshot shows Waking/Pending at
     // once; then Succeeded (Ready seen), TimedOut (kWakeTimeoutMs) or Failed.
     // False if not running, paused or `index` is out of range.
     bool wake(size_t index);

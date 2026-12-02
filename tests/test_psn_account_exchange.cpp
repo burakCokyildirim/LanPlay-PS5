@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PSN code -> account ID exchange with a fake transport. Fake values only.
-#include "http_trace_quiet.hpp"
 #include "psn_account_exchange.hpp"
 
 #include <cassert>
@@ -135,17 +134,10 @@ void reports_each_failure_without_data() {
                       E::BadResponse, 2);
 }
 
-void wipes_and_silences() {
+void wipes_secrets() {
     std::string secret = "fake-secret";
     wipe_secret(secret);
     assert(secret.empty());
-    assert(!HttpTraceQuiet::active());
-    {
-        const HttpTraceQuiet outer;
-        const HttpTraceQuiet inner;
-        assert(HttpTraceQuiet::active());
-    }
-    assert(!HttpTraceQuiet::active());
 }
 
 } // namespace
@@ -156,7 +148,7 @@ int main() {
     encodes_base64();
     exchanges_a_code_for_the_account();
     reports_each_failure_without_data();
-    wipes_and_silences();
+    wipes_secrets();
     std::puts("test_psn_account_exchange: ok");
     return 0;
 }

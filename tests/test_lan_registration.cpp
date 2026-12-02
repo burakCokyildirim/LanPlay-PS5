@@ -220,6 +220,18 @@ void import_bodies() {
     const auto bad = parse_hosts_import(
         import_body(host_entry("aa:bb:cc:dd:ee:01", "192.168.1.50", kRegist, kRp + "00")));
     assert(contains(bad.error.message, "Console 1") && !contains(bad.error.message, kRp));
+
+    // An optional remote address (chiaki-ng manual remote host), stored canonical.
+    const auto remote = parse_hosts_import(import_body(target_entry(R"("remote_host":"Home.Example.NET")")));
+    assert(remote.ok() && (*remote.value)[0].remote_host == "home.example.net");
+    const auto remote_ip = parse_hosts_import(import_body(target_entry(R"("remote_host":"198.51.100.7")")));
+    assert(remote_ip.ok() && (*remote_ip.value)[0].remote_host == "198.51.100.7");
+    assert(import_code(import_body(target_entry(R"("remote_host":"not a host")"))) ==
+           "invalid_remote_host");
+    assert(import_code(import_body(target_entry(R"("remote_host":7)"))) == "invalid_remote_host");
+    const auto refused = parse_hosts_import(import_body(target_entry(R"("remote_host":"bad_name.example.net")")));
+    assert(!contains(refused.error.message, "bad_name") && contains(refused.error.message, "Console 1"));
+    assert(parse_hosts_import(import_body(target_entry(R"("remote_host":"")"))).ok());  // empty: none
 }
 
 void merge_and_remove() {
@@ -241,6 +253,16 @@ void merge_and_remove() {
     refreshed.nickname = "Renamed";
     assert(merge_hosts_by_mac(existing, {refreshed}).hosts[0].nickname == "Renamed");
     assert(merge_hosts_by_mac({}, {fresh}).added == 1);
+
+    // A new registration (PIN or import without one) keeps the remote address;
+    // an import that has one replaces it.
+    std::vector<LanHost> away = existing;
+    away[0].remote_host = "home.example.net";
+    assert(merge_hosts_by_mac(away, {refreshed}).hosts[0].remote_host == "home.example.net");
+    LanHost moved = refreshed;
+    moved.remote_host = "198.51.100.7";
+    assert(merge_hosts_by_mac(away, {moved}).hosts[0].remote_host == "198.51.100.7");
+    assert(merge_hosts_by_mac(away, {fresh}).hosts[2].remote_host.empty());
 
     std::vector<LanHost> full;
     for (size_t i = 0; i < kLanHostsMaxCount; ++i)

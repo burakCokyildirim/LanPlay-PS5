@@ -14,6 +14,7 @@
 #include <chiaki/log.h>
 
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -227,6 +228,26 @@ private:
 
 std::unique_ptr<DiscoveryTransport> make_chiaki_discovery_transport() {
     return std::make_unique<ChiakiDiscoveryTransport>();
+}
+
+std::optional<uint32_t> resolve_ipv4_name(const std::string &name) {
+    // The socket shim's getaddrinfo asks the PS5 resolver (IPv4 only, about
+    // 5 s per try). Nothing here is logged: the name and its address are the
+    // user's home connection.
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    addrinfo *found = nullptr;
+    if (getaddrinfo(name.c_str(), nullptr, &hints, &found) != 0 || !found) return std::nullopt;
+    std::optional<uint32_t> address;
+    for (const addrinfo *entry = found; entry && !address; entry = entry->ai_next) {
+        if (entry->ai_family != AF_INET || !entry->ai_addr ||
+            entry->ai_addrlen < static_cast<socklen_t>(sizeof(sockaddr_in)))
+            continue;
+        address = ntohl(reinterpret_cast<const sockaddr_in *>(entry->ai_addr)->sin_addr.s_addr);
+    }
+    freeaddrinfo(found);
+    return address;
 }
 
 } // namespace lanplay

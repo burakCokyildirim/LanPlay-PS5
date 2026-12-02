@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The PSN authorization-code exchange, shared by the Cloud Play setup and the
-// LAN account sign-in. Everything here except psn_https_transport() is pure,
-// so it is host-tested with a fake transport. Never log any of these values.
+// The PSN authorization-code exchange of the Cloud Play setup
+// (LANPLAY_ENABLE_CLOUD=1). Everything here except psn_https_transport() is
+// pure, so it is host-tested with a fake transport. Never log any of these values.
 
 #include <cstddef>
 #include <cstdint>

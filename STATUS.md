@@ -27,6 +27,7 @@ Needed before or during the phases. Claude cannot do these.
 - [ ] **H5 (phase 01+):** Stock PS5: Remote Play enabled for the user; Rest Mode → "Stay connected to the internet" + "Enable turning on PS5 from network" (needed for wake in phase 03). Both consoles wired or on 5 GHz.
 - [ ] **H6 (phase 04):** Find the PSN account ID (base64) of the stock PS5 user, e.g. from chiaki-ng's PSN login. Only needed to test PIN registration without chiaki-ng.
 - [ ] **H7 (phase 05):** Screenshots/video from the TV; prosperostore submission; community posts.
+- [ ] **H8 (remote address):** Home router: DHCP reservation for the stock PS5, forward TCP+UDP 9295 and UDP 9296, 9297, 9302 to it; a public IPv4 or DDNS name (no CGNAT). For the test, the jailbroken PS5 on a phone hotspot.
 
 ## Known issues / assumptions to verify
 
@@ -40,7 +41,7 @@ Needed before or during the phases. Claude cannot do these.
 
 ## Backlog (post v0.1)
 
-- Internet Remote Play (PSN holepunch). Needs PSN tokens; Cloud Play's OAuth setup flow can be reused.
+- ~~Internet Remote Play (PSN holepunch)~~ rejected (D-009, 2026-12-02): no PSN sign-in on the jailbroken PS5. Away from home works through a console's remote address (port forwarding, DDNS or a VPN); not tested on a console yet.
 - PS4 host validation, HDR, 1440p/2160p validation, adaptive-trigger parity.
 - Offer the LAN mode upstream to Cloud Play (see D-008).
 
@@ -54,3 +55,5 @@ Needed before or during the phases. Claude cannot do these.
 - 2026-11-28 · Phase 05 (🟡): 1440p reproduced on device. The console itself ends the session: "Nagare did not init! AvCap failed to initialize video: [InitResult:-6]" (no display attached to it at the time, 2160p not tried). The one-time 1080p fallback worked: first frame about 17 s after start. sessions.log, wake-and-play and the Settings view work on device. D-005 locked: LanPlay, PPSA99720. Personal identifiers scrubbed from the tree. Next: secret hygiene check (user), public snapshot, announcement text approval.
 - 2026-11-29 · Phase 05 (🟡): public repo burakCokyildirim/LanPlay-PS5 (clean history); user reported the secret hygiene check clean; K1 fixed for CI (SDK mirror); v0.1.0 tagged there. Next: device checks (exit prompt, PS chord, self-host refusal, error screen, 720p), install test of the release zip, announcement. Blockers: announcement text approval.
 - 2026-11-29 · Phase 05 (🟡): LanPlay icon, visual README and v0.1.1 published on LanPlay-PS5. Release zip not installed on a device yet. Next: device checks, announcement by the user. Blockers: none.
+- 2026-12-02 · Backlog (🟡): PIN on the PS5, opt-in HDR, PS4 host fixes merged; internet play and PSN sign-in merged but compiled out (D-002 locked, D-009 open). v0.2.0-beta.1 published as pre-release; nothing of it tested on a console. Next: device tests, D-002/D-009 decision. Blockers: user decision.
+- 2026-12-02 · Backlog (🟡): D-009 rejected by the user (no PSN sign-in on the jailbroken PS5); PSN internet play and the phone page's PSN sign-in removed. Added a console's remote address, chiaki-ng's manual remote connection (port forwarding, DDNS or VPN): discovery probes it when the console is quiet on the LAN, Cross wakes and streams through it, the address never reaches the log. Review fixes: LAN first until discovery hears the console, a new DDNS answer forgets the old address, no address on the loading screen, hex IPs are not names. Host tests, web test and PS5 build green; nothing tested on a console. v0.2.0-beta.2 pre-release. Next: hotspot test (H8), device checks of the beta features. Blockers: none.

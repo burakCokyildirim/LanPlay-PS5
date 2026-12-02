@@ -16,6 +16,9 @@ namespace {
 // (discovery IP healing, registration, manual edits).
 std::mutex g_hosts_file_mutex;
 
+constexpr const char *kRemoteHostMember = "remote_host";
+constexpr size_t kDnsLabelMaxLength = 63;
+
 int hex_value(char ch) {
     if (ch >= '0' && ch <= '9') return ch - '0';
     if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
@@ -92,6 +95,11 @@ bool parse_entry(const nlohmann::json &entry, LanHost &host) {
         return false;
     if (!read_string(entry, "rp_key_hex", rp_hex) || !decode_hex(rp_hex, parsed.morning, false))
         return false;
+    std::string remote;
+    if (read_string(entry, kRemoteHostMember, remote)) {
+        if (auto canonical = normalize_remote_address(remote))
+            parsed.remote_host = std::move(*canonical);
+    }
     (void)read_string(entry, "nickname", parsed.nickname);
     if (parsed.nickname.size() > 64) parsed.nickname.resize(64);
     const auto target = entry.find("target");
@@ -117,6 +125,86 @@ bool is_version_1(const Json &document) {
 
 bool is_space(char ch) {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+std::string_view trim(std::string_view input) {
+    while (!input.empty() && is_space(input.front())) input.remove_prefix(1);
+    while (!input.empty() && is_space(input.back())) input.remove_suffix(1);
+    return input;
+}
+
+bool is_digit(char ch) { return ch >= '0' && ch <= '9'; }
+
+// A label inet_aton reads as a number: digits, or "0x" and hex digits.
+bool numeric_label(std::string_view label) {
+    if (label.size() >= 2 && label[0] == '0' && label[1] == 'x')
+        return std::all_of(label.begin() + 2, label.end(),
+                           [](char ch) { return is_digit(ch) || (ch >= 'a' && ch <= 'f'); });
+    return std::all_of(label.begin(), label.end(), is_digit);
+}
+
+// Every label numeric: an address in disguise ("0xc0.0xa8.1.0x32"), not a name.
+bool numeric_name(std::string_view name) {
+    size_t start = 0;
+    for (;;) {
+        const size_t dot = name.find('.', start);
+        if (!numeric_label(name.substr(start, dot == std::string_view::npos ? dot : dot - start)))
+            return false;
+        if (dot == std::string_view::npos) return true;
+        start = dot + 1;
+    }
+}
+
+// Applies `change` to every entry whose MAC is `mac`; it returns true when it
+// modified the entry. The document is written back only after a change, with
+// every other member kept as parsed (key strings keep their exact text).
+template <typename Change>
+HostIpUpdate update_entries(std::string &json_text, const LanMac &mac, Change change) {
+    using Json = nlohmann::ordered_json;
+    try {
+        Json document = Json::parse(json_text, nullptr, false);
+        if (document.is_discarded() || !document.is_object()) return HostIpUpdate::InvalidDocument;
+        if (!is_version_1(document)) return HostIpUpdate::InvalidDocument;
+        const auto hosts = document.find("hosts");
+        if (hosts == document.end() || !hosts->is_array()) return HostIpUpdate::InvalidDocument;
+
+        bool found = false;
+        bool changed = false;
+        for (auto &entry : *hosts) {
+            if (!entry.is_object()) continue;
+            const auto entry_mac = entry.find("mac");
+            if (entry_mac == entry.end() || !entry_mac->is_string()) continue;
+            const auto decoded = parse_mac(entry_mac->get<std::string>());
+            if (!decoded || *decoded != mac) continue;
+            found = true;
+            changed = change(entry) || changed;
+        }
+        if (!found) return HostIpUpdate::NotFound;
+        if (!changed) return HostIpUpdate::Unchanged;
+        std::string updated = document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n";
+        if (updated.size() > kLanHostsMaxBytes) {  // would not load back
+            wipe(updated);
+            return HostIpUpdate::InvalidDocument;
+        }
+        wipe(json_text);
+        json_text = std::move(updated);
+        return HostIpUpdate::Updated;
+    } catch (const nlohmann::json::exception &) {
+        return HostIpUpdate::InvalidDocument;
+    }
+}
+
+// Read-modify-write of `path` under the file lock, saved atomically.
+template <typename Update>
+HostIpUpdate update_file(const std::string &path, Update update) {
+    std::lock_guard<std::mutex> lock(g_hosts_file_mutex);
+    std::string text;
+    if (!cloudplay::storage_read_file(path, kLanHostsMaxBytes, text)) return HostIpUpdate::ReadFailed;
+    HostIpUpdate result = update(text);
+    if (result == HostIpUpdate::Updated && !cloudplay::storage_write_atomic(path, text))
+        result = HostIpUpdate::WriteFailed;
+    wipe(text);
+    return result;
 }
 
 } // namespace
@@ -169,6 +257,7 @@ std::string serialize_lan_hosts(const std::vector<LanHost> &hosts) {
         entry["target"] = host.target;
         entry["ps5"] = host.ps5;
         entry["host"] = host.host;
+        if (!host.remote_host.empty()) entry[kRemoteHostMember] = host.remote_host;
         entry["regist_key_hex"] = encode_hex(host.regist_key);
         entry["rp_key_hex"] = encode_hex(host.morning);
         entry["rp_key_type"] = host.rp_key_type;
@@ -209,54 +298,60 @@ HostIpUpdate update_host_ip_in_document(std::string &json_text, const LanMac &ma
     const auto parsed_address = parse_ipv4(address);
     if (!parsed_address || !is_host_ipv4(*parsed_address)) return HostIpUpdate::InvalidAddress;
     const std::string canonical = format_ipv4(*parsed_address);
-
-    using Json = nlohmann::ordered_json;
-    try {
-        Json document = Json::parse(json_text, nullptr, false);
-        if (document.is_discarded() || !document.is_object()) return HostIpUpdate::InvalidDocument;
-        if (!is_version_1(document)) return HostIpUpdate::InvalidDocument;
-        const auto hosts = document.find("hosts");
-        if (hosts == document.end() || !hosts->is_array()) return HostIpUpdate::InvalidDocument;
-
-        bool found = false;
-        bool changed = false;
-        for (auto &entry : *hosts) {
-            if (!entry.is_object()) continue;
-            const auto entry_mac = entry.find("mac");
-            if (entry_mac == entry.end() || !entry_mac->is_string()) continue;
-            const auto decoded = parse_mac(entry_mac->get<std::string>());
-            if (!decoded || *decoded != mac) continue;
-            found = true;
-            const auto host = entry.find("host");
-            if (host != entry.end() && host->is_string() && host->get<std::string>() == canonical)
-                continue;
-            entry["host"] = canonical;
-            changed = true;
-        }
-        if (!found) return HostIpUpdate::NotFound;
-        if (!changed) return HostIpUpdate::Unchanged;
-        std::string updated = document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n";
-        if (updated.size() > kLanHostsMaxBytes) {  // would not load back
-            wipe(updated);
-            return HostIpUpdate::InvalidDocument;
-        }
-        wipe(json_text);
-        json_text = std::move(updated);
-        return HostIpUpdate::Updated;
-    } catch (const nlohmann::json::exception &) {
-        return HostIpUpdate::InvalidDocument;
-    }
+    return update_entries(json_text, mac, [&](nlohmann::ordered_json &entry) {
+        const auto host = entry.find("host");
+        if (host != entry.end() && host->is_string() && host->get<std::string>() == canonical)
+            return false;
+        entry["host"] = canonical;
+        return true;
+    });
 }
 
 HostIpUpdate update_host_ip(const LanMac &mac, std::string_view address, const std::string &path) {
-    std::lock_guard<std::mutex> lock(g_hosts_file_mutex);
-    std::string text;
-    if (!cloudplay::storage_read_file(path, kLanHostsMaxBytes, text)) return HostIpUpdate::ReadFailed;
-    HostIpUpdate result = update_host_ip_in_document(text, mac, address);
-    if (result == HostIpUpdate::Updated && !cloudplay::storage_write_atomic(path, text))
-        result = HostIpUpdate::WriteFailed;
-    wipe(text);
-    return result;
+    return update_file(path, [&](std::string &text) {
+        return update_host_ip_in_document(text, mac, address);
+    });
+}
+
+HostIpUpdate update_host_remote_in_document(std::string &json_text, const LanMac &mac,
+                                            std::string_view remote) {
+    if (!remote.empty()) {
+        const auto canonical = normalize_remote_address(remote);
+        if (!canonical || *canonical != remote) return HostIpUpdate::InvalidAddress;
+    }
+    using Json = nlohmann::ordered_json;
+    const std::string value(remote);
+    return update_entries(json_text, mac, [&](Json &entry) {
+        const auto current = entry.find(kRemoteHostMember);
+        if (value.empty()) {
+            if (current == entry.end()) return false;
+            entry.erase(current);
+            return true;
+        }
+        if (current != entry.end() && current->is_string() && current->get<std::string>() == value)
+            return false;
+        // Rebuilt so the member sits right after "host", as serialize_lan_hosts writes it.
+        Json rebuilt = Json::object();
+        bool placed = false;
+        for (auto it = entry.begin(); it != entry.end(); ++it) {
+            if (it.key() == kRemoteHostMember) continue;
+            rebuilt[it.key()] = std::move(it.value());
+            if (it.key() == "host") {
+                rebuilt[kRemoteHostMember] = value;
+                placed = true;
+            }
+        }
+        if (!placed) rebuilt[kRemoteHostMember] = value;
+        entry = std::move(rebuilt);
+        return true;
+    });
+}
+
+HostIpUpdate update_host_remote(const LanMac &mac, std::string_view remote,
+                                const std::string &path) {
+    return update_file(path, [&](std::string &text) {
+        return update_host_remote_in_document(text, mac, remote);
+    });
 }
 
 std::optional<LanMac> parse_mac(std::string_view text) {
@@ -304,11 +399,51 @@ bool is_host_ipv4(uint32_t address) {
 }
 
 std::optional<std::string> normalize_host_ipv4(std::string_view input) {
-    while (!input.empty() && is_space(input.front())) input.remove_prefix(1);
-    while (!input.empty() && is_space(input.back())) input.remove_suffix(1);
-    const auto address = parse_ipv4(input);
+    const auto address = parse_ipv4(trim(input));
     if (!address || !is_host_ipv4(*address)) return std::nullopt;
     return format_ipv4(*address);
+}
+
+bool is_private_ipv4(uint32_t address) {
+    return (address >> 24) == 10 || (address >> 20) == 0xac1 || (address >> 16) == 0xc0a8 ||
+           (address >> 16) == 0xa9fe;
+}
+
+std::optional<std::string> normalize_remote_address(std::string_view input) {
+    input = trim(input);
+    if (input.empty() || input.size() > kRemoteAddressMaxLength + 1) return std::nullopt;
+    if (const auto address = parse_ipv4(input)) {
+        if (!is_host_ipv4(*address)) return std::nullopt;
+        return format_ipv4(*address);
+    }
+    std::string name(input);
+    if (name.back() == '.') name.pop_back();  // fully qualified form
+    if (name.empty() || name.size() > kRemoteAddressMaxLength) return std::nullopt;
+    size_t label = 0;
+    for (size_t at = 0; at <= name.size(); ++at) {
+        if (at == name.size() || name[at] == '.') {
+            const size_t length = at - label;
+            if (length == 0 || length > kDnsLabelMaxLength) return std::nullopt;
+            if (name[label] == '-' || name[at - 1] == '-') return std::nullopt;
+            label = at + 1;
+            continue;
+        }
+        char &ch = name[at];
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        if (!(ch >= 'a' && ch <= 'z') && !is_digit(ch) && ch != '-') return std::nullopt;
+    }
+    // "198.51.100" or "1.2.3.4.5" is a mistyped address, not a name.
+    const size_t last_dot = name.rfind('.');
+    const std::string_view top = std::string_view(name).substr(
+        last_dot == std::string::npos ? 0 : last_dot + 1);
+    if (std::all_of(top.begin(), top.end(), is_digit) || numeric_name(name)) return std::nullopt;
+    if (name == "localhost") return std::nullopt;
+    return name;
+}
+
+std::optional<std::string> parse_remote_address_input(std::string_view input) {
+    if (trim(input).empty()) return std::string();
+    return normalize_remote_address(input);
 }
 
 } // namespace lanplay

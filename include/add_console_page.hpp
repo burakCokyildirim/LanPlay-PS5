@@ -5,13 +5,11 @@
 // Fully static: console lists and results come from the JSON endpoints
 // documented in docs/ARCHITECTURE.md ("Setup page endpoints").
 //
-// The page is the concatenation of the raw strings below, in file order. The
-// LANPLAY_NET_* pieces (PSN sign-in) are left out unless the build has
-// LANPLAY_ENABLE_INTERNET=1. tests/web/add_console_page.test.mjs relies on
-// that: it rebuilds both pages, runs the logic in Node against
-// tools/lan/chiaki-ini-to-hosts.py and checks the CSP, which lists the hash of
-// each page's one inline script (LAN-only first). After editing any script
-// piece, run `make web-test` and update the sha256 values it prints.
+// The page is the concatenation of every LANPLAY_* raw string below, in file
+// order. tests/web/add_console_page.test.mjs relies on that: it rebuilds the
+// page, runs kAddConsoleLogicJs in Node against tools/lan/chiaki-ini-to-hosts.py
+// and checks the CSP script hash in kAddConsolePageHead. After editing a script
+// piece, run `make web-test` and update the sha256 it prints.
 
 #include <string>
 #include <string_view>
@@ -21,7 +19,7 @@ namespace lanplay {
 inline constexpr std::string_view kAddConsolePageHead = R"LANPLAY_HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qjfvgiUkyUfF+Hb1bAA6gqoruaAOxyCjsTF1OXxISII=' 'sha256-aIHLbSkCKnzYslgH3k6t39YDCFWv+iBC2Ztj2QZMkDs='; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dsKUQvn4JSg50v7xdtuXILN34vwDjjl7wiTXjfJfl0U='; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>LanPlay · Add console</title>
 <style>
@@ -99,40 +97,18 @@ footer{margin-top:28px;color:var(--muted);font-size:12px;line-height:1.55}
 <label for="pin">PIN</label>
 <input id="pin" class="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="0000 0000">
 <p class="hint">On that console open Settings › System › Remote Play › Link Device. Enter the code it shows and keep the screen open until this page says the console was added.</p>
-<div id="account-wrap">
 <label for="account">PSN account ID</label>
 <input id="account" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AbCdEfGhIjk=">
 <details class="hint"><summary>Where do I find it?</summary>
 <p>It belongs to the PSN user who is signed in on that console: 12 base64 characters ending in “=”. chiaki-ng shows it under Register Console › PSN Account-ID › Get Account ID. A numeric account ID from a lookup site works too; this page converts it.</p></details>
-</div>
 )LANPLAY_HTML";
-
-// Only with LANPLAY_ENABLE_INTERNET=1: the PSN sign-in that fills in the account ID.
-inline constexpr std::string_view kAddConsoleSigninHtml = R"LANPLAY_NET_HTML(<style>.signin{margin-top:14px;padding:12px 14px;border:1px solid var(--line);border-radius:13px}
-.signin summary{cursor:pointer;color:var(--accent);font-weight:650}</style>
-<div id="saved-account" hidden><p class="label">PSN account</p>
-<p class="hint" id="saved-text"></p>
-<button type="button" class="link" id="other-account">Use another account ID</button>
-<button type="button" class="link" id="forget">Forget this account</button></div>
-<button type="button" class="link" id="use-saved" hidden>Use the account kept on the PS5</button>
-<details class="signin"><summary>Get the account ID by signing in to PSN</summary>
-<p class="hint">Sign in on Sony's own page with the account of the console you add. Your password goes to Sony only. The PS5 asks Sony for the account ID once and keeps nothing else.</p>
-<a class="button" id="login" target="_blank" rel="noopener noreferrer">1. Sign in to PSN</a>
-<label for="redirect">2. Paste the address of the last page</label>
-<textarea id="redirect" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="remoteplay.dl.playstation.net/remoteplay/redirect?code=…"></textarea>
-<p class="hint">After signing in, the page only says “redirect”. Copy its whole address. It works once, for a few minutes.</p>
-<label class="check"><input type="checkbox" id="remember"><span>Remember the account ID on the PS5</span></label>
-<button type="button" class="button" id="signin">3. Get account ID</button>
-<p class="status" id="signin-status" role="status" aria-live="polite"></p>
-</details>
-)LANPLAY_NET_HTML";
 
 inline constexpr std::string_view kAddConsolePageForm = R"LANPLAY_HTML(<button class="primary" id="register" type="submit">Register console</button>
 <p class="status" id="pin-status" role="status" aria-live="polite"></p>
 </form>
 </section>
 <section class="card" id="panel-import" role="tabpanel" aria-labelledby="tab-import" hidden>
-<p class="hint first">On your computer, in chiaki-ng: Settings › Export Settings. Open that .ini file here. It is read on this device; only the consoles you pick are sent to the PS5.</p>
+<p class="hint first">On your computer, in chiaki-ng: Settings › Export Settings. Open that .ini file here. It is read on this device; only the consoles you pick are sent to the PS5. A remote address (chiaki-ng’s manual remote connection) comes along for playing away from home.</p>
 <label for="ini">chiaki-ng settings file</label>
 <input id="ini" type="file" accept=".ini,text/plain">
 <div id="import-list"></div>
@@ -159,6 +135,10 @@ const ChiakiIni = (() => {
   // Line boundaries of Python's str.splitlines() that can occur in latin-1 text.
   const LINE_BREAK = /\r\n|[\n\v\f\r\x1c\x1d\x1e\x85]/;
   const ARRAY_KEY = /^([0-9]+)\\([\s\S]+)$/;
+  const LOCAL_NAME_SUFFIXES = ['.local', '.lan', '.home', '.home.arpa', '.internal', '.localdomain',
+    '.fritz.box'];
+  const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  const IPV4_PART = /^(?:0|[1-9][0-9]{0,2})$/;
 
   // Python's str.isspace() for U+0000..U+00FF.
   function isPySpace(ch) {
@@ -323,14 +303,47 @@ const ChiakiIni = (() => {
              manual: readArray(sections.get('manual_hosts')) };
   }
 
+  function parseIpv4(text) {
+    const parts = text.split('.');
+    if (parts.length !== 4 || !parts.every((part) => IPV4_PART.test(part))) return null;
+    const octets = parts.map(Number);
+    return octets.every((octet) => octet <= 255) ? octets : null;
+  }
+
+  // remote_address(): a manual remote connection (public IPv4, or a DNS name
+  // outside the local-only suffixes) in "remote_host" form, else null.
+  function remoteAddress(host) {
+    const text = pyStrip(host);
+    const octets = parseIpv4(text);
+    if (octets) {
+      const [first, second] = octets;
+      const isPrivate = first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+        (first === 192 && second === 168) || (first === 169 && second === 254);
+      const usable = first !== 0 && first !== 127 && first < 224;
+      return usable && !isPrivate ? text : null;
+    }
+    let name = text.toLowerCase();
+    if (name.endsWith('.')) name = name.slice(0, -1);
+    const labels = name.split('.');
+    if (labels.length < 2 || name.length > 253 || LOCAL_NAME_SUFFIXES.some((suffix) => name.endsWith(suffix)))
+      return null;
+    if (!labels.every((label) => DNS_LABEL.test(label)) || /^[0-9]+$/.test(labels[labels.length - 1]))
+      return null;
+    return name;
+  }
+
   // build_hosts(); ipOverrides maps a lower-case "aa:bb:..." MAC to an IP and
   // wins over [manual_hosts], like --ip. Also returns the skipped entries.
   function buildHosts(registered, manual, ipOverrides) {
     const ipByMac = new Map();
+    const remoteByMac = new Map();
     for (const entry of manual) {
       const mac = asBytes(entry.get('registered_mac'));
       const host = entry.get('host');
-      if (mac.length === MAC_SIZE && typeof host === 'string' && host) ipByMac.set(fmtMac(mac), host);
+      if (mac.length !== MAC_SIZE || typeof host !== 'string' || !host) continue;
+      const remote = remoteAddress(host);
+      if (remote) remoteByMac.set(fmtMac(mac), remote);
+      else ipByMac.set(fmtMac(mac), host);
     }
     for (const [mac, ip] of ipOverrides || []) ipByMac.set(mac, ip);
     const hosts = [];
@@ -345,16 +358,18 @@ const ChiakiIni = (() => {
       }
       const target = intField(entry, 'target');
       const macText = fmtMac(mac);
-      hosts.push({
+      const host = {
         nickname: pyStr(field(entry, 'server_nickname', '')),
         mac: macText,
         target,
         ps5: target >= PS5_TARGET_MIN,
         host: ipByMac.has(macText) ? ipByMac.get(macText) : '',
-        regist_key_hex: hex(registKey),
-        rp_key_hex: hex(rpKey),
-        rp_key_type: intField(entry, 'rp_key_type'),
-      });
+      };
+      if (remoteByMac.has(macText)) host.remote_host = remoteByMac.get(macText);
+      host.regist_key_hex = hex(registKey);
+      host.rp_key_hex = hex(rpKey);
+      host.rp_key_type = intField(entry, 'rp_key_type');
+      hosts.push(host);
     }
     return { hosts, skipped };
   }
@@ -373,6 +388,7 @@ const ChiakiIni = (() => {
 const AddConsoleInput = (() => {
   'use strict';
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
   // Same rules as lanplay::is_lan_ipv4().
   function isLanIpv4(text) {
@@ -384,6 +400,21 @@ const AddConsoleInput = (() => {
       octets.push(Number(part));
     }
     return octets[0] !== 0 && octets[0] !== 127 && octets[0] < 224;
+  }
+
+  // Same rules as lanplay::normalize_remote_address(): an IPv4 host address
+  // or a DNS name (lowercase, no trailing dot); null otherwise.
+  function normalizeRemoteAddress(text) {
+    const value = String(text).trim();
+    if (!value || value.length > 254) return null;
+    if (/^[0-9.]+$/.test(value) && value.split('.').length === 4)
+      return isLanIpv4(value) ? value : null;
+    let name = value.toLowerCase();
+    if (name.endsWith('.')) name = name.slice(0, -1);
+    if (!name || name.length > 253 || name === 'localhost') return null;
+    const labels = name.split('.');
+    if (!labels.every((label) => DNS_LABEL.test(label))) return null;
+    return /^[0-9]+$/.test(labels[labels.length - 1]) ? null : name;
   }
 
   // "1234 5678" -> "12345678"; null unless exactly 8 digits.
@@ -420,47 +451,9 @@ const AddConsoleInput = (() => {
     return /^[A-Za-z0-9+/_-]{10}[AEIMQUYcgkosw048]=?$/.test(value) ? value : null;
   }
 
-  // account null: the PS5 uses the account it keeps; the page never sees its ID.
-  function registBody(host, pin, account) {
-    return account === null ? { host, pin, use_saved_account: true } : { host, pin, psn_account_id: account };
-  }
-
-  return { isLanIpv4, normalizePin, normalizeAccountId, registBody };
+  return { isLanIpv4, normalizeRemoteAddress, normalizePin, normalizeAccountId };
 })();
 )LANPLAY_JS";
-
-// Only with LANPLAY_ENABLE_INTERNET=1: checks for the PSN sign-in addresses.
-inline constexpr std::string_view kAddConsoleSigninLogicJs = R"LANPLAY_NET_JS(
-const SigninInput = (() => {
-  'use strict';
-  const REDIRECT_MAX = 8192;
-  const REDIRECT_HOST = 'remoteplay.dl.playstation.net';
-  const LOGIN_HOST = 'auth.api.sonyentertainmentnetwork.com';
-
-  function parseHttps(text) {
-    try {
-      const url = new URL(text);
-      return url.protocol === 'https:' && !url.username && !url.password && !url.port ? url : null;
-    } catch (error) { return null; }
-  }
-
-  // The address Sony redirects to after signing in, or null. The PS5 checks it again.
-  function normalizeRedirect(text) {
-    const value = String(text).trim();
-    if (value.length > REDIRECT_MAX || /\s/.test(value)) return null;
-    const url = parseHttps(value);
-    if (!url || url.hostname !== REDIRECT_HOST || url.pathname !== '/remoteplay/redirect') return null;
-    return url.searchParams.get('code') ? value : null;
-  }
-
-  function isLoginUrl(text) {
-    const url = typeof text === 'string' ? parseHttps(text) : null;
-    return !!url && url.hostname === LOGIN_HOST;
-  }
-
-  return { normalizeRedirect, isLoginUrl };
-})();
-)LANPLAY_NET_JS";
 
 // DOM wiring. Every value from the file or the PS5 is shown with textContent.
 inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
@@ -474,7 +467,6 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
   const ACCOUNT_KEY = 'lanplay.psnAccountId';
   let consoles = { registered: [], discovered: [] };
   let pending = [];  // hosts read from the .ini (with keys) until they are imported
-  let usesSavedAccount = () => false;  // replaced where the PS5 can keep an account
   let queue = Promise.resolve();
 
   // The PS5 serves one connection at a time, so requests run one after another.
@@ -597,19 +589,18 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
       return show(status, 'Enter the console’s IP address, for example 192.168.1.50.', 'error');
     const pin = AddConsoleInput.normalizePin($('pin').value);
     if (!pin) return show(status, 'The PIN is the 8 digits on the Link Device screen.', 'error');
-    const saved = usesSavedAccount();
-    const typed = saved ? null : AddConsoleInput.normalizeAccountId($('account').value);
-    if (!saved && !typed)
+    const account = AddConsoleInput.normalizeAccountId($('account').value);
+    if (!account)
       return show(status, 'The PSN account ID is 12 base64 characters ending in “=”, or the numeric account ID.', 'error');
     setBusy(true);
     show(status, 'Sending to the PS5…', 'busy');
     try {
-      const reply = await request('POST', '/regist', AddConsoleInput.registBody(host, pin, typed));
+      const reply = await request('POST', '/regist', { host, pin, psn_account_id: account });
       let added = false;
       if (reply.ok) added = await pollRegistration(status, typeof reply.data.attempt === 'number' ? reply.data.attempt : null);
       else if (reply.data.status === 'busy') await pollRegistration(status, null);
       else show(status, reply.data.message || 'The PS5 refused the request (HTTP ' + reply.status + ').', 'error');
-      if (added && typed) remember(typed);
+      if (added) remember(account);
     } catch (error) {
       show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
     } finally {
@@ -651,9 +642,19 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
       address.value = host.host;
       address.id = 'address-' + index;
       address.setAttribute('aria-label', 'IP address of ' + name.textContent);
+      // chiaki-ng's manual remote connection, for playing away from home.
+      const remote = document.createElement('input');
+      remote.type = 'text';
+      remote.autocomplete = 'off';
+      remote.spellcheck = false;
+      remote.setAttribute('autocapitalize', 'off');
+      remote.placeholder = 'Remote address (optional)';
+      remote.value = host.remote_host || '';
+      remote.id = 'remote-' + index;
+      remote.setAttribute('aria-label', 'Remote address of ' + name.textContent);
       const text = document.createElement('div');
       text.append(name, meta);
-      row.append(pick, text, address);
+      row.append(pick, text, address, remote);
       list.append(row);
     });
     $('import').disabled = false;
@@ -691,7 +692,18 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
         field.focus();
         return show(status, 'Enter a valid IP address for ' + (pending[i].nickname || pending[i].mac) + '.', 'error');
       }
-      hosts.push(Object.assign({}, pending[i], { host: address }));
+      const remoteField = $('remote-' + i);
+      const remoteText = remoteField.value.trim();
+      const remote = remoteText ? AddConsoleInput.normalizeRemoteAddress(remoteText) : '';
+      if (remote === null) {
+        remoteField.focus();
+        return show(status, 'The remote address of ' + (pending[i].nickname || pending[i].mac) +
+          ' is not an IP address or a host name like home.example.net. Fix it or leave it empty.', 'error');
+      }
+      const host = Object.assign({}, pending[i], { host: address });
+      delete host.remote_host;
+      if (remote) host.remote_host = remote;
+      hosts.push(host);
     }
     if (!hosts.length) return show(status, 'Pick at least one console.', 'error');
     $('import').disabled = true;
@@ -715,104 +727,6 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
 
 )LANPLAY_JS";
 
-// Only with LANPLAY_ENABLE_INTERNET=1: the sign-in and the account kept on the PS5.
-inline constexpr std::string_view kAddConsoleSigninAppJs = R"LANPLAY_NET_JS(
-  const SIGNIN_LIMIT_MS = 150000;  // two HTTPS requests with 30 s each, and slow DNS
-  let account = { available: false, remembered: false };  // what the PS5 keeps, never its value
-  let useSaved = false;
-  usesSavedAccount = () => account.available && useSaved;
-
-  function renderAccount() {
-    const saved = account.available && useSaved;
-    $('saved-account').hidden = !saved;
-    $('account-wrap').hidden = saved;
-    $('use-saved').hidden = !account.available;
-    $('saved-text').textContent = account.remembered
-      ? 'Uses the account ID remembered on the PS5.'
-      : 'Uses the account ID from your sign-in, until LanPlay is closed.';
-  }
-
-  // An account that appears (or changes) becomes the default again.
-  function setAccount(data) {
-    account = { available: data.available === true, remembered: data.remembered === true };
-    useSaved = account.available;
-    renderAccount();
-  }
-
-  async function loadAccount() {
-    try {
-      const reply = await request('GET', '/account/status');
-      if (reply.ok) setAccount(reply.data);
-      const login = await request('GET', '/account/login');
-      if (login.ok && SigninInput.isLoginUrl(login.data.url)) $('login').href = login.data.url;
-      else show($('signin-status'), 'Signing in is not available. Enter the account ID instead.', 'error');
-    } catch (error) { /* the account ID can still be typed */ }
-  }
-
-  async function pollSignin(status, attempt) {
-    const deadline = Date.now() + SIGNIN_LIMIT_MS;
-    while (Date.now() < deadline) {
-      await sleep(POLL_MS);
-      let reply;
-      try { reply = await request('GET', '/account/status'); } catch (error) { continue; }
-      if (!reply.ok || reply.data.attempt !== attempt) continue;
-      if (reply.data.state === 'running') {
-        show(status, reply.data.message, 'busy');
-        continue;
-      }
-      if (reply.data.state === 'done') {
-        setAccount(reply.data);
-        return show(status, reply.data.message, 'ok');
-      }
-      return show(status, reply.data.message || 'The sign-in did not finish. Try again.', 'error');
-    }
-    show(status, 'No answer from the PS5. Check that LanPlay is still open.', 'error');
-  }
-
-  async function signin() {
-    const status = $('signin-status');
-    const redirect = SigninInput.normalizeRedirect($('redirect').value);
-    if (!redirect)
-      return show(status, 'Paste the whole address of the page that says “redirect”. It contains code=.', 'error');
-    $('signin').disabled = true;
-    show(status, 'Sending to the PS5…', 'busy');
-    try {
-      const reply = await request('POST', '/account/signin', { redirect_url: redirect, remember: $('remember').checked });
-      if (reply.ok) {
-        $('redirect').value = '';  // the code works only once
-        await pollSignin(status, reply.data.attempt);
-      } else {
-        show(status, reply.data.message || 'The PS5 refused the sign-in (HTTP ' + reply.status + ').', 'error');
-      }
-    } catch (error) {
-      show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
-    } finally {
-      $('signin').disabled = false;
-    }
-  }
-
-  async function forget() {
-    const status = $('pin-status');
-    try {
-      const reply = await request('POST', '/account/forget', {});
-      if (!reply.ok) return show(status, reply.data.message || 'The PS5 could not forget the account.', 'error');
-      setAccount(reply.data);
-      show(status, 'The PS5 no longer keeps the account ID.', 'ok');
-    } catch (error) {
-      show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
-    }
-  }
-
-  function initAccount() {
-    $('signin').addEventListener('click', signin);
-    $('forget').addEventListener('click', forget);
-    $('other-account').addEventListener('click', () => { useSaved = false; renderAccount(); });
-    $('use-saved').addEventListener('click', () => { useSaved = true; renderAccount(); });
-    renderAccount();
-    loadAccount();
-  }
-)LANPLAY_NET_JS";
-
 inline constexpr std::string_view kAddConsoleAppInitJs = R"LANPLAY_JS(
   for (const [tab] of tabs) $(tab).addEventListener('click', () => selectTab(tab));
   $('console').addEventListener('change', () => { $('manual-wrap').hidden = $('console').value !== MANUAL; });
@@ -824,29 +738,21 @@ inline constexpr std::string_view kAddConsoleAppInitJs = R"LANPLAY_JS(
   selectTab('tab-pin');
   renderConsoles();
   loadConsoles();
-  if (typeof initAccount === 'function') initAccount();
 })();
 )LANPLAY_JS";
 
 inline constexpr std::string_view kAddConsolePageTail = R"LANPLAY_HTML(</script></body></html>
 )LANPLAY_HTML";
 
-// `psn_signin` adds the kAddConsoleSignin* pieces (LANPLAY_ENABLE_INTERNET=1).
-// Without them the page never mentions PSN sign-in nor calls /account/*.
-inline std::string add_console_page(bool psn_signin = false) {
+inline std::string add_console_page() {
     std::string page;
-    page.reserve(kAddConsolePageHead.size() + kAddConsoleSigninHtml.size() +
-                 kAddConsolePageForm.size() + kAddConsoleLogicJs.size() +
-                 kAddConsoleSigninLogicJs.size() + kAddConsoleAppJs.size() +
-                 kAddConsoleSigninAppJs.size() + kAddConsoleAppInitJs.size() +
-                 kAddConsolePageTail.size());
+    page.reserve(kAddConsolePageHead.size() + kAddConsolePageForm.size() +
+                 kAddConsoleLogicJs.size() + kAddConsoleAppJs.size() +
+                 kAddConsoleAppInitJs.size() + kAddConsolePageTail.size());
     page.append(kAddConsolePageHead);
-    if (psn_signin) page.append(kAddConsoleSigninHtml);
     page.append(kAddConsolePageForm);
     page.append(kAddConsoleLogicJs);
-    if (psn_signin) page.append(kAddConsoleSigninLogicJs);
     page.append(kAddConsoleAppJs);
-    if (psn_signin) page.append(kAddConsoleSigninAppJs);
     page.append(kAddConsoleAppInitJs);
     page.append(kAddConsolePageTail);
     return page;

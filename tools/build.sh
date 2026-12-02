@@ -246,12 +246,6 @@ for symbol in malloc calloc realloc free strdup posix_memalign malloc_usable_siz
 done
 wrap_options+=("--wrap=fcntl")
 wrap_options+=("--wrap=sceSystemServiceHideSplashScreen")
-for definition in "${definitions[@]}"; do
-    [[ $definition == LANPLAY_ENABLE_INTERNET=1 ]] || continue
-    for symbol in curl_easy_init curl_easy_setopt event_base_new getifaddrs freeifaddrs; do
-        wrap_options+=("--wrap=$symbol")
-    done
-done
 "$sdk_root/bin/prospero-lld" -T "$native/ps5-pie.ld" --eh-frame-hdr "${wrap_options[@]}" \
     --version-script "$native/app-symbols.map" \
     --exclude-libs=ALL \

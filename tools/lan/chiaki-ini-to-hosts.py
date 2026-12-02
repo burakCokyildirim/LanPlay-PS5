@@ -3,7 +3,11 @@
 
 chiaki-ng (desktop) -> Settings -> Export Settings writes a QSettings INI file.
 Registered consoles live in the [registered_hosts] array and manually added
-IPs in [manual_hosts]. Binary fields are stored as Qt "@ByteArray(...)" values
+addresses in [manual_hosts] ("host" plus the console's "registered_mac").
+chiaki-ng keeps a manual remote connection (public IP or DDNS name) there too:
+an address only reachable from outside the home, a public IPv4 or a DNS name
+outside the local-only suffixes, becomes "remote_host"; any other one is the
+console's LAN "host". Binary fields are stored as Qt "@ByteArray(...)" values
 with Qt's INI escaping, which this script decodes without needing Qt.
 
 On macOS the live chiaki-ng settings (~/Library/Preferences/com.chiaki.Chiaki.plist)
@@ -31,6 +35,11 @@ PS5_TARGET_MIN = 1000000  # ChiakiTarget values >= 1000000 are PS5 (PS5_1 = 1000
 REGIST_KEY_SIZE = 0x10    # CHIAKI_SESSION_AUTH_SIZE
 RP_KEY_SIZE = 0x10        # ChiakiRegisteredHost.rp_key -> ChiakiConnectInfo.morning
 MAC_SIZE = 6
+# DNS names that only resolve inside a home network (mDNS, router names).
+LOCAL_NAME_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain",
+                       ".fritz.box")
+DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+IPV4_PART = re.compile(r"0|[1-9][0-9]{0,2}")
 
 _SIMPLE_ESCAPES = {
     "a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
@@ -164,14 +173,50 @@ def entries_from_plist(data: bytes) -> tuple[Entries, Entries]:
     return array("registered_hosts"), array("manual_hosts")
 
 
+def parse_ipv4(text: str) -> list[int] | None:
+    parts = text.split(".")
+    if len(parts) != 4 or not all(IPV4_PART.fullmatch(part) for part in parts):
+        return None
+    octets = [int(part) for part in parts]
+    return octets if all(octet <= 255 for octet in octets) else None
+
+
+def remote_address(host: str) -> str | None:
+    """The address in LanPlay's "remote_host" form when `host` can only be a
+    manual remote connection: a public IPv4, or a DNS name with a dot outside
+    LOCAL_NAME_SUFFIXES (lowercase, no trailing dot). None for anything else."""
+    text = host.strip()
+    octets = parse_ipv4(text)
+    if octets is not None:
+        first, second = octets[0], octets[1]
+        private = (first == 10 or (first == 172 and 16 <= second <= 31) or
+                   (first == 192 and second == 168) or (first == 169 and second == 254))
+        usable = first not in (0, 127) and first < 224
+        return text if usable and not private else None
+    name = text.lower()
+    if name.endswith("."):
+        name = name[:-1]
+    labels = name.split(".")
+    if len(labels) < 2 or len(name) > 253 or name.endswith(LOCAL_NAME_SUFFIXES):
+        return None
+    if not all(DNS_LABEL.fullmatch(label) for label in labels) or labels[-1].isdigit():
+        return None
+    return name
+
+
 def build_hosts(registered: Entries, manual: Entries, ip_overrides: dict[str, str]) -> list[dict]:
 
     ip_by_mac: dict[str, str] = {}
+    remote_by_mac: dict[str, str] = {}
     for entry in manual:
         mac = as_bytes(entry.get("registered_mac"))
         host = entry.get("host")
         if len(mac) == MAC_SIZE and isinstance(host, str) and host:
-            ip_by_mac[fmt_mac(mac)] = host
+            remote = remote_address(host)
+            if remote:
+                remote_by_mac[fmt_mac(mac)] = remote
+            else:
+                ip_by_mac[fmt_mac(mac)] = host
     ip_by_mac.update(ip_overrides)
 
     hosts = []
@@ -184,16 +229,19 @@ def build_hosts(registered: Entries, manual: Entries, ip_overrides: dict[str, st
             continue
         target = int(str(entry.get("target", "0")) or 0)
         mac_s = fmt_mac(mac)
-        hosts.append({
+        host = {
             "nickname": str(entry.get("server_nickname", "")),
             "mac": mac_s,
             "target": target,
             "ps5": target >= PS5_TARGET_MIN,
             "host": ip_by_mac.get(mac_s, ""),
-            "regist_key_hex": regist_key.hex(),
-            "rp_key_hex": rp_key.hex(),
-            "rp_key_type": int(str(entry.get("rp_key_type", "0")) or 0),
-        })
+        }
+        if mac_s in remote_by_mac:
+            host["remote_host"] = remote_by_mac[mac_s]
+        host["regist_key_hex"] = regist_key.hex()
+        host["rp_key_hex"] = rp_key.hex()
+        host["rp_key_type"] = int(str(entry.get("rp_key_type", "0")) or 0)
+        hosts.append(host)
     return hosts
 
 
@@ -237,7 +285,8 @@ def main() -> int:
 
     for h in hosts:
         ip = h["host"] or "NO IP - pass --ip " + h["mac"] + "=<console-ip>"
-        print(f"{h['nickname'] or '(unnamed)'}  {h['mac']}  {'PS5' if h['ps5'] else 'PS4'}  {ip}")
+        remote = "  (remote address set)" if "remote_host" in h else ""
+        print(f"{h['nickname'] or '(unnamed)'}  {h['mac']}  {'PS5' if h['ps5'] else 'PS4'}  {ip}{remote}")
     print(f"wrote {len(hosts)} host(s) to {args.output} (keys not printed)")
     return 0
 

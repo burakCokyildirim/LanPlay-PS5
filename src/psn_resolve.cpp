@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "psn_resolve.h"
 #include "app_log.hpp"
-#include "http_trace_quiet.hpp"
 
 #include <netdb.h>
 #include <netinet/in.h>
@@ -100,8 +99,7 @@ std::string resolve_with_ps5_dns(const std::string &host) {
     freeaddrinfo(addresses);
     cloudplay::app_log_text("dns", result.empty() ?
         "native_lookup_invalid" : "native_lookup_succeeded",
-        " host=" + host + (cloudplay::HttpTraceQuiet::active() ? std::string() :
-            " ip=" + (result.empty() ? std::string("none") : result)));
+        " host=" + host + " ip=" + (result.empty() ? "none" : result));
     return result;
 }
 

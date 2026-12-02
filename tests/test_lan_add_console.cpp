@@ -14,7 +14,6 @@ namespace {
 
 const char *kAccountText = "AQIDBAUGBwg=";
 const PsnAccountId kAccount{1, 2, 3, 4, 5, 6, 7, 8};
-const PsnAccountId kSaved{8, 7, 6, 5, 4, 3, 2, 1};
 
 bool contains(const std::string &text, const std::string &needle) {
     return text.find(needle) != std::string::npos;
@@ -29,7 +28,6 @@ struct Fake {
     std::vector<ConsoleSummary> candidates{
         summary("PS5-STOCK", "ae:f1:0c:36:5b:ca", "192.168.1.223"),
         summary("PS5-DEN", "ae:f1:0c:36:5b:cb", "192.168.1.224")};
-    std::optional<PsnAccountId> saved;
     RegistStart next_start = RegistStart::Started;
     RegistStatus status;
     std::vector<RegistRequest> started;
@@ -44,7 +42,6 @@ struct Fake {
         AddConsoleHooks h;
         h.local_ip = [this] { return local_ip; };
         h.candidates = [this] { return candidates; };
-        h.saved_account = [this] { return saved; };
         h.start_regist = [this](const RegistRequest &request) {
             started.push_back(request);
             if (next_start == RegistStart::Started) {
@@ -101,7 +98,7 @@ struct Fake {
 };
 
 std::string all_text(const AddConsoleView &view) {
-    std::string text = view.message + view.cross_hint + view.square_hint + view.circle_hint;
+    std::string text = view.message + view.cross_hint + view.circle_hint;
     for (const AddConsoleRow &row : view.rows) text += "\n" + row.label + "=" + row.value;
     return text;
 }
@@ -198,36 +195,24 @@ void registers_a_discovered_console() {
 void registers_a_typed_address() {
     Fake fake;
     fake.candidates.clear();
-    fake.saved = kSaved;
     AddConsoleSheet sheet(fake.hooks());
     sheet.open(fake.now);
     assert(!sheet.view().rows[0].cycles);
-    assert(sheet.view().rows[1].value == "Saved account");
+    assert(sheet.view().rows[1].value == "Not set");
     fake.type(sheet, AddField::Console, "not an address");
     assert(sheet.view().kind == AddMessageKind::Error);
     fake.type(sheet, AddField::Console, " 192.168.1.50 ");
     assert(contains(sheet.view().rows[0].value, "192.168.1.50"));
     assert(sheet.view().kind == AddMessageKind::None);
+    fake.type(sheet, AddField::Account, "bad");
+    assert(sheet.view().kind == AddMessageKind::Error && sheet.view().rows[1].value == "Not set");
+    fake.type(sheet, AddField::Account, kAccountText);
+    assert(sheet.view().rows[1].value == "Entered");
     fake.type(sheet, AddField::Pin, "12345678");
     fake.focus(sheet, AddField::Register);
     fake.press(sheet, AddKey::Cross);
     assert(fake.started.size() == 1 && fake.started[0].host == "192.168.1.50");
-    assert(fake.started[0].psn_account_id == kSaved);
-}
-
-void typed_account_wins_until_square() {
-    Fake fake;
-    fake.saved = kSaved;
-    AddConsoleSheet sheet(fake.hooks());
-    sheet.open(fake.now);
-    fake.focus(sheet, AddField::Account);
-    assert(sheet.view().square_hint.empty());
-    fake.type(sheet, AddField::Account, "bad");
-    assert(sheet.view().kind == AddMessageKind::Error && sheet.view().rows[1].value == "Saved account");
-    fake.type(sheet, AddField::Account, kAccountText);
-    assert(sheet.view().rows[1].value == "Entered" && !sheet.view().square_hint.empty());
-    fake.press(sheet, AddKey::Square);
-    assert(sheet.view().rows[1].value == "Saved account" && sheet.view().square_hint.empty());
+    assert(fake.started[0].psn_account_id == kAccount);
 }
 
 void refuses_incomplete_forms_and_itself() {
@@ -267,13 +252,10 @@ void refuses_incomplete_forms_and_itself() {
     assert(sheet.view().message == kSelfHostMessage);
 }
 
-// The default build has no PSN sign-in and no saved account: only a typed ID.
-void typed_account_only_without_signin() {
+// The account ID is only ever typed: no PSN sign-in, nothing saved (D-002, D-009).
+void typed_account_only() {
     Fake fake;
-    AddConsoleHooks hooks = fake.hooks();
-    hooks.saved_account = nullptr;
-    hooks.phone_signin = false;
-    AddConsoleSheet sheet(std::move(hooks));
+    AddConsoleSheet sheet(fake.hooks());
     sheet.open(fake.now);
     assert(sheet.view().rows[1].value == "Not set");
     fake.focus(sheet, AddField::Register);
@@ -282,30 +264,20 @@ void typed_account_only_without_signin() {
     assert(fake.started.empty() && sheet.view().rows[1].focused);
     assert(!contains(refused, "sign in") && !contains(refused, "Sign in") &&
            !contains(refused, "Saved") && !contains(refused, "saved"));
-    fake.press(sheet, AddKey::Square);  // nothing to switch back to
+    fake.press(sheet, AddKey::Square);  // does nothing on the sheet
+    assert(sheet.view().rows[1].focused && sheet.is_open());
     fake.type(sheet, AddField::Account, kAccountText);
-    assert(sheet.view().rows[1].value == "Entered" && sheet.view().square_hint.empty());
+    assert(sheet.view().rows[1].value == "Entered");
     fake.type(sheet, AddField::Pin, "12345678");
     fake.press(sheet, AddKey::Cross);
     assert(fake.started.size() == 1 && fake.started[0].psn_account_id == kAccount);
 }
 
-void mentions_the_phone_signin_only_when_offered() {
-    Fake fake;
-    AddConsoleHooks hooks = fake.hooks();
-    hooks.phone_signin = true;
-    AddConsoleSheet sheet(std::move(hooks));
-    sheet.open(fake.now);
-    fake.focus(sheet, AddField::Register);
-    fake.press(sheet, AddKey::Cross);
-    assert(contains(sheet.view().message, "sign in on the phone page"));
-}
-
 void reports_refusals_and_failures() {
     Fake fake;
-    fake.saved = kSaved;
     AddConsoleSheet sheet(fake.hooks());
     sheet.open(fake.now);
+    fake.type(sheet, AddField::Account, kAccountText);
     const auto submit = [&] {
         fake.type(sheet, AddField::Pin, "12345678");
         fake.focus(sheet, AddField::Register);
@@ -413,10 +385,8 @@ int main() {
     accepts_typed_account_ids();
     registers_a_discovered_console();
     registers_a_typed_address();
-    typed_account_wins_until_square();
     refuses_incomplete_forms_and_itself();
-    typed_account_only_without_signin();
-    mentions_the_phone_signin_only_when_offered();
+    typed_account_only();
     reports_refusals_and_failures();
     ignores_keys_around_the_keyboard();
     follows_discovery();

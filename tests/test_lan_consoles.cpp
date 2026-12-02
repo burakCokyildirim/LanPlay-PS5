@@ -134,12 +134,15 @@ void page_keys_move_open_and_stream() {
     assert(cross.stream && cross.focus.selected == 1);
 
     const ConsoleInput open = apply_console_key(right.focus, 3, ConsoleKey::Square);
-    assert(open.focus.details_open && !open.stream);
-    // Arrows do nothing while the sheet is open; Circle or Square closes it.
+    assert(open.focus.details_open && !open.stream && !open.edit_remote);
+    // Arrows do nothing while the sheet is open; Circle closes it and Square
+    // edits the remote address with the sheet left open.
     const ConsoleInput still = apply_console_key(open.focus, 3, ConsoleKey::Left);
-    assert(still.focus.details_open && still.focus.selected == 1);
+    assert(still.focus.details_open && still.focus.selected == 1 && !still.edit_remote);
     assert(!apply_console_key(open.focus, 3, ConsoleKey::Circle).focus.details_open);
-    assert(!apply_console_key(open.focus, 3, ConsoleKey::Square).focus.details_open);
+    const ConsoleInput remote = apply_console_key(open.focus, 3, ConsoleKey::Square);
+    assert(remote.edit_remote && remote.focus.details_open && remote.focus.selected == 1);
+    assert(!remote.stream && !remote.add);
     // Cross on the sheet streams and closes it.
     const ConsoleInput sheet_cross = apply_console_key(open.focus, 3, ConsoleKey::Cross);
     assert(sheet_cross.stream && !sheet_cross.focus.details_open);
@@ -188,17 +191,94 @@ void cards_and_details_show_discovery_state() {
     const std::vector<LanHost> hosts{host("PS5-STOCK", "192.168.1.223", true, 0xca),
                                      host("Den", "192.168.1.60", true, 0x01),
                                      host("Attic", "192.168.1.61", true, 0x02)};
-    const std::vector<HostPresence> live{HostPresence::Standby, HostPresence::Waking};
+    const std::vector<ConsoleLive> live{HostPresence::Standby, HostPresence::Waking};
     const std::vector<ConsoleCard> cards = console_cards(hosts, {}, 0, kNow, live);
     assert(cards[0].presence == HostPresence::Standby && cards[0].presence_label == "Standby");
     assert(cards[1].presence_label == "Waking\xE2\x80\xA6");
     assert(cards[2].presence == HostPresence::Unknown);  // no status yet
     assert(cards[2].presence_label == "Searching\xE2\x80\xA6");
+    assert(!cards[0].remote && !cards[2].remote);
     assert(std::string(presence_label(HostPresence::Ready)) == "Ready");
     assert(std::string(presence_label(HostPresence::Offline)) == "Offline");
     const std::vector<ConsoleDetail> rows =
         console_details(hosts[0], {}, kNow, HostPresence::Ready);
     assert(rows.front().label == "Status" && rows.front().value == "Ready");
+}
+
+LanHost away_host() {
+    LanHost value = host("PS5-STOCK", "192.168.1.223", true, 0xca);
+    value.remote_host = "home.example.net";
+    return value;
+}
+
+void cards_mark_the_remote_route() {
+    const std::vector<LanHost> hosts{away_host(), host("Den", "192.168.1.60", true, 0x01)};
+    const std::vector<ConsoleLive> live{{HostPresence::Ready, true}, {HostPresence::Offline}};
+    const std::vector<ConsoleCard> cards = console_cards(hosts, {}, 0, kNow, live);
+    // Found at the remote address: marked, and the address it answered at.
+    assert(cards[0].remote && cards[0].presence == HostPresence::Ready);
+    assert(cards[0].presence_label == "Ready \xC2\xB7 remote");
+    assert(cards[0].address == "home.example.net");
+    assert(!cards[1].remote && cards[1].presence_label == "Offline");
+    assert(cards[1].address == "192.168.1.60");
+    // On the LAN the card shows the LAN address even with a remote one set.
+    const auto home = console_cards(hosts, {}, 0, kNow, {ConsoleLive{HostPresence::Standby}});
+    assert(!home[0].remote && home[0].address == "192.168.1.223");
+    assert(home[0].presence_label == "Standby");
+    assert(console_presence_label({HostPresence::Standby, true}) == "Standby \xC2\xB7 remote");
+    assert(console_presence_label({HostPresence::Waking, true}) == "Waking\xE2\x80\xA6 \xC2\xB7 remote");
+    // Only Ready, Standby and Waking can come from the remote address.
+    assert(console_presence_label({HostPresence::Offline, true}) == "Offline");
+}
+
+void details_list_the_remote_address() {
+    const LanHost console = away_host();
+    std::string text;
+    for (const ConsoleDetail &row : console_details(console, {}, kNow, {HostPresence::Standby, true}))
+        text += row.label + "=" + row.value + "\n";
+    assert(contains(text, "Status=Standby \xC2\xB7 remote\n"));
+    assert(contains(text, "Address=192.168.1.223\n"));
+    assert(contains(text, "Remote address=home.example.net\n"));
+    assert(!contains(text, "abab") && !contains(text, "cdcd"));
+    const auto rows = console_details(host("Den", "192.168.1.60", true, 1), {}, kNow);
+    assert(rows.size() == 6 && rows[2].label == "Remote address" && rows[2].value == "Not set");
+    assert(rows[1].label == "Address" && rows[3].label == "MAC address");
+}
+
+void cross_picks_the_route() {
+    const LanHost away = away_host();
+    const LanHost lan_only = host("Den", "192.168.1.60", true, 0x01);
+    // Found on the LAN: stream there, a sleeping console is woken there first.
+    ConsoleAction action = choose_console_action(away, {HostPresence::Ready});
+    assert(action.route == ConsoleRoute::Lan && !action.wake_first);
+    action = choose_console_action(away, {HostPresence::Standby});
+    assert(action.route == ConsoleRoute::Lan && action.wake_first);
+    action = choose_console_action(away, {HostPresence::Waking});
+    assert(action.route == ConsoleRoute::Lan && action.wake_first);
+    // Found at the remote address: the same, through it.
+    action = choose_console_action(away, {HostPresence::Ready, true});
+    assert(action.route == ConsoleRoute::Remote && !action.wake_first);
+    action = choose_console_action(away, {HostPresence::Standby, true});
+    assert(action.route == ConsoleRoute::Remote && action.wake_first);
+    action = choose_console_action(away, {HostPresence::Waking, true});
+    assert(action.route == ConsoleRoute::Remote && action.wake_first);
+    // Offline on the LAN: the remote address when there is one, else the LAN
+    // address (discovery may miss a console that still streams, A3).
+    action = choose_console_action(away, {HostPresence::Offline});
+    assert(action.route == ConsoleRoute::Remote && !action.wake_first);
+    action = choose_console_action(lan_only, {HostPresence::Offline});
+    assert(action.route == ConsoleRoute::Lan && !action.wake_first);
+    // Not heard from yet (the first seconds after launch): the LAN, as at home
+    // the public address only works with NAT loopback.
+    action = choose_console_action(away, {HostPresence::Unknown});
+    assert(action.route == ConsoleRoute::Lan && !action.wake_first);
+    action = choose_console_action(lan_only, {HostPresence::Unknown});
+    assert(action.route == ConsoleRoute::Lan && !action.wake_first);
+    // A stale remote flag without an address never picks the remote route.
+    action = choose_console_action(lan_only, {HostPresence::Ready, true});
+    assert(action.route == ConsoleRoute::Lan);
+    assert(std::string(console_route_name(ConsoleRoute::Remote)) == "remote");
+    assert(std::string(console_route_name(ConsoleRoute::Lan)) == "lan");
 }
 
 void add_tile_follows_the_last_console() {
@@ -249,6 +329,9 @@ int main() {
     shows_the_scrolled_window_only();
     details_show_address_and_mac_but_never_keys();
     cards_and_details_show_discovery_state();
+    cards_mark_the_remote_route();
+    details_list_the_remote_address();
+    cross_picks_the_route();
     empty_state_points_to_the_setup_page();
     counts_consoles();
     page_keys_move_open_and_stream();

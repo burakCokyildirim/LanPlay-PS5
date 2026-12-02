@@ -6,7 +6,6 @@
 #pragma once
 
 #include "credential_http_routes.hpp"
-#include "lan_account.hpp"
 #include "lan_host_import.hpp"
 #include "lan_hosts.hpp"
 #include "lan_regist.hpp"
@@ -32,14 +31,6 @@ struct LanSetupContext {
     std::function<RegistStatus()> regist_status;
     // Merges `hosts` by MAC into the saved list and writes it atomically.
     std::function<ImportOutcome(const std::vector<LanHost> &)> import_hosts;
-    // PSN sign-in (LANPLAY_ENABLE_INTERNET=1 builds only). Left empty, the
-    // /account/* routes do not exist and the page offers no sign-in (D-002).
-    // The account ID from a sign-in never leaves the app.
-    std::function<std::optional<PsnAccountId>()> saved_account;
-    std::function<AccountStatus()> account_status;
-    std::function<SigninStart(SigninRequest)> start_signin;
-    std::function<bool()> forget_account;
-    std::function<std::string()> login_url;  // Sony's sign-in page
 };
 
 class LanSetupRoutes final : public cloudplay::HttpRoutes {
@@ -55,10 +46,6 @@ private:
     bool is_self(const std::string &host) const;
     cloudplay::HttpResponse refuse_self();
     cloudplay::HttpResponse import(std::string_view body);
-    cloudplay::HttpResponse login();
-    cloudplay::HttpResponse signin(std::string_view body);
-    cloudplay::HttpResponse forget();
-    bool psn_signin() const;
 
     LanSetupContext context_;
     std::string page_path_;

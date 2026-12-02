@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pure discovery logic (no sockets, injected clock): reply parsing, host
 // matching, Ready/Standby/Offline/Waking states, wake timeout, IP change
-// detection, the broadcast verdict for STATUS.md A3 and the wake credential.
+// detection, the broadcast verdict for STATUS.md A3, the wake credential and
+// the remote address (LanHost::remote_host: probed when the LAN is quiet).
 #pragma once
 
 #include "lan_hosts.hpp"
@@ -29,6 +30,14 @@ inline constexpr unsigned kBroadcastVerdictSendFailures = 3;
 // so a stray datagram or a console flapping between two links does not
 // rewrite lan_hosts.json.
 inline constexpr unsigned kHostMoveConfirmations = 2;
+// A console with a remote address is probed there once it has not answered
+// on the LAN for two probe rounds (one lost reply is not enough).
+inline constexpr uint64_t kRemoteProbeAfterMs = 2 * kDiscoveryProbeIntervalMs;
+// A remote name (e.g. a DDNS hostname) is looked up again after this long.
+// After a failed lookup: kRemoteResolveRetryMs, doubled with each further
+// failure up to kRemoteResolveIntervalMs.
+inline constexpr uint64_t kRemoteResolveIntervalMs = 5 * 60 * 1000;
+inline constexpr uint64_t kRemoteResolveRetryMs = 60 * 1000;
 
 // Same numeric values as ChiakiDiscoveryHostState (static_assert in
 // lan_discovery_chiaki.cpp).
@@ -71,27 +80,31 @@ struct HostStatus {
     size_t index = 0;          // position in the hosts list given to the service
     std::string nickname;
     LanMac mac{};
-    std::string host;          // current address (healed when the console moved)
+    std::string host;          // current LAN address (healed when the console moved)
     bool ps5 = false;
     HostPresence presence = HostPresence::Unknown;
-    bool seen = false;         // a reply was matched to this host
-    uint64_t last_seen_ms = 0; // service clock of the last reply, valid if `seen`
+    bool seen = false;         // a LAN reply was matched to this host
+    uint64_t last_seen_ms = 0; // service clock of the last LAN reply, valid if `seen`
     WakeResult wake = WakeResult::None;
+    // `presence` comes from the remote address (Ready/Standby, or Waking
+    // through it): the console did not answer on the LAN.
+    bool remote = false;
 
     bool operator==(const HostStatus &) const = default;
 };
 
 struct ModelEvent {
     enum class Kind : uint8_t {
-        Presence,      // presence changed
+        Presence,      // presence (or its route, `remote`) changed
         HostReady,     // a waking host answered Ready
         WakeTimedOut,  // no Ready within kWakeTimeoutMs
         HostMoved,     // the console's MAC answered kHostMoveConfirmations times
-                       // in a row from a new IPv4 address
+                       // in a row from a new IPv4 address (LAN replies only)
     };
     Kind kind = Kind::Presence;
     size_t index = 0;
     HostPresence presence = HostPresence::Unknown;
+    bool remote = false;      // Presence/HostReady: through the remote address
     uint64_t elapsed_ms = 0;  // HostReady: since the wake packet
     LanMac mac{};             // HostMoved: the console. Never log it.
     std::string host;         // HostMoved: the new address. Never log it.
@@ -104,19 +117,40 @@ struct ProbeTarget {
     bool operator==(const ProbeTarget &) const = default;
 };
 
+// Where a WAKEUP for a host goes. Never log `address`.
+struct WakeTarget {
+    uint32_t address = 0;  // IPv4, host byte order
+    bool remote = false;   // the remote address (the console showed there)
+};
+
+// A remote name to look up before the next remote probe. Never log `name`.
+struct RemoteLookup {
+    size_t index = 0;
+    std::string name;
+};
+
+// Each host has a LAN side (its "host" address, discovery broadcasts) and,
+// with a remote address, a remote side probed only while the LAN is quiet.
+// A fresh LAN state always wins; a remote reply never heals or changes the
+// LAN address.
 class DiscoveryModel {
 public:
     // Replaces the host list. Hosts whose MAC was tracked before keep their
-    // state; new ones start Unknown with a fresh offline window.
+    // state (the remote side only while their remote address is unchanged: a
+    // host that showed at its old one drops back to Unknown, and a wake sent
+    // there counts as failed); new ones start Unknown with a fresh offline
+    // window.
     void set_hosts(const std::vector<LanHost> &hosts, uint64_t now_ms);
 
     // Applies a reply. Matching is by MAC from "host-id"; only replies without
-    // a usable host-id fall back to the sender address. Returns the matched
+    // a usable host-id fall back to the sender address. A reply from the
+    // host's remote address updates its remote side only. Returns the matched
     // index, or nullopt for a console that is not in the list.
     std::optional<size_t> on_reply(const DiscoveryReply &reply, uint64_t now_ms,
                                    std::vector<ModelEvent> &events);
 
-    // Offline after kDiscoveryOfflineAfterMs without a reply; wake timeout.
+    // Offline after kDiscoveryOfflineAfterMs without a reply (or the remote
+    // side when only the LAN went quiet); wake timeout.
     void tick(uint64_t now_ms, std::vector<ModelEvent> &events);
 
     // Waking until a Ready reply or kWakeTimeoutMs. False for a bad index.
@@ -124,12 +158,32 @@ public:
     // The wake packet could not be sent (or the key is unusable).
     void fail_wake(size_t index, uint64_t now_ms, std::vector<ModelEvent> &events);
 
-    // After a pause: every host gets a fresh offline window, so the last known
-    // state is kept until fresh replies arrive.
+    // After a pause: every host that was not Offline gets a fresh offline
+    // window on the side it showed, so the last known state is kept until
+    // fresh replies arrive.
     void restart_window(uint64_t now_ms);
 
     // Unique unicast probe destinations (hosts whose address is IPv4).
     std::vector<ProbeTarget> probe_targets() const;
+    // Remote probe destinations: hosts that have not answered on the LAN for
+    // kRemoteProbeAfterMs and whose remote address is known (and not their LAN
+    // address). PS4 consoles keep their own port.
+    std::vector<ProbeTarget> remote_probe_targets(uint64_t now_ms) const;
+    // Remote names to look up now: hosts quiet on the LAN like above, whose
+    // remote address is a name without a current answer.
+    std::vector<RemoteLookup> remote_lookups(uint64_t now_ms) const;
+    // Answer for `name` of host `index` (nullopt: the lookup failed; a
+    // non-host address counts as failed). A failure keeps the last address.
+    // Returns true when the host has a new address, false on the first failure
+    // (after a success or for a new name), nullopt when there is nothing new
+    // or the answer is stale (bad index, or the name changed since).
+    std::optional<bool> set_remote_address(size_t index, const std::string &name,
+                                           std::optional<uint32_t> address, uint64_t now_ms);
+    // True when `address` is a host's remote address (and not its LAN one).
+    bool is_remote_address(uint32_t address) const;
+    // The LAN address, or the remote one while the host shows there.
+    std::optional<WakeTarget> wake_target(size_t index) const;
+
     std::vector<HostStatus> statuses() const;
     const HostStatus *status(size_t index) const {
         return index < hosts_.size() ? &hosts_[index].status : nullptr;
@@ -141,14 +195,44 @@ private:
         HostStatus status;
         std::optional<uint32_t> address;  // nullopt: host is not an IPv4 literal
         ReplyState last_reply = ReplyState::Unknown;
-        uint64_t window_ms = 0;           // offline timing starts here at the earliest
+        uint64_t window_ms = 0;           // LAN offline timing starts here at the earliest
         uint64_t wake_started_ms = 0;
         uint32_t moving_to = 0;      // candidate new address
         unsigned moving_replies = 0; // consecutive replies from moving_to
+        // Remote side. Never log the name or the address.
+        std::string remote_name;                 // LanHost::remote_host, empty: none
+        std::optional<uint32_t> remote_address;  // the IPv4, or the last lookup's answer
+        bool remote_literal = false;             // remote_name is an IPv4: no lookups
+        bool looked_up = false;                  // a lookup of remote_name finished
+        bool lookup_ok = false;                  // ... and the last one answered
+        unsigned lookup_failures = 0;            // failed lookups in a row
+        uint64_t lookup_ms = 0;
+        bool remote_seen = false;
+        uint64_t remote_last_seen_ms = 0;
+        ReplyState remote_last_reply = ReplyState::Unknown;
+        uint64_t remote_window_ms = 0;  // remote offline timing starts here at the earliest
+    };
+    struct Shown {
+        HostPresence presence = HostPresence::Unknown;
+        bool remote = false;
     };
 
     HostPresence settled_presence(const Tracked &tracked, uint64_t now_ms) const;
-    void set_presence(size_t index, HostPresence presence, std::vector<ModelEvent> &events);
+    HostPresence settled_remote(const Tracked &tracked, uint64_t now_ms) const;
+    // The remote address changed: its old replies say nothing any more, so the
+    // host shows its LAN side until the new address answers.
+    static void forget_remote_answers(Tracked &tracked, uint64_t now_ms);
+    // What the host shows with no reply in hand: a fresh LAN state, else a
+    // fresh remote state, else the LAN state (Unknown or Offline).
+    Shown settled(const Tracked &tracked, uint64_t now_ms) const;
+    bool lan_quiet(const Tracked &tracked, uint64_t now_ms) const;
+    bool is_remote_sender(const Tracked &tracked, uint32_t sender) const;
+    void on_remote_reply(size_t index, const DiscoveryReply &reply, uint64_t now_ms,
+                         std::vector<ModelEvent> &events);
+    void on_lan_reply(size_t index, const DiscoveryReply &reply, bool by_mac, uint64_t now_ms,
+                      std::vector<ModelEvent> &events);
+    void succeed_wake(size_t index, bool remote, uint64_t now_ms, std::vector<ModelEvent> &events);
+    void set_presence(size_t index, Shown shown, std::vector<ModelEvent> &events);
 
     std::vector<Tracked> hosts_;
 };

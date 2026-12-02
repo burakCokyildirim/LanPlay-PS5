@@ -38,5 +38,8 @@ struct LanQuitMessage {
 LanQuitKind lan_quit_kind(int chiaki_quit_reason, bool login_pin_requested = false);
 
 LanQuitMessage lan_quit_message(LanQuitKind kind);
+// The same for a stream to the console's remote address: the fixes that
+// point at "this network" point at the port forwarding instead.
+LanQuitMessage lan_quit_message(LanQuitKind kind, bool remote);
 
 } // namespace lanplay

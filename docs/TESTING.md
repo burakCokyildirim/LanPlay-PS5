@@ -43,3 +43,4 @@ Run it yourself, as the user, not through Claude: Claude is denied read access t
 - [ ] Options+Circle ends the stream and returns to the UI. A second stream works without relaunch.
 - [ ] (03+) Target in Rest Mode → Wake → stream starts.
 - [ ] (04+) Fresh install → register via PIN → stream.
+- [ ] (remote address) Router forwards the host's ports, the console has a remote address. Client PS5 on a phone hotspot: the card shows *Ready · remote* or *Standby · remote*, Cross wakes it if needed and streams. Back on the home network the card drops the marker and streams over the LAN. `debug.log` holds `remote=1` flags and `[remote]`, never the address or the name.

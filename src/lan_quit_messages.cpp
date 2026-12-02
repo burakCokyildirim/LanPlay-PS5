@@ -95,4 +95,24 @@ LanQuitMessage lan_quit_message(LanQuitKind kind) {
             "Try again; if it keeps happening, restart both consoles.", true};
 }
 
+LanQuitMessage lan_quit_message(LanQuitKind kind, bool remote) {
+    LanQuitMessage message = lan_quit_message(kind);
+    if (!remote) return message;
+    switch (message.kind) {
+    case LanQuitKind::ConnectionRefused:
+        message.fix = "Turn the console on and check the router's port forwarding (TCP and UDP 9295).";
+        break;
+    case LanQuitKind::SessionFailed:
+        message.fix =
+            "Check the remote address and the router's port forwarding; test from outside the home.";
+        break;
+    case LanQuitKind::ConnectionLost:
+        message.fix = "The internet connection is too slow: lower the bitrate or resolution in Settings.";
+        break;
+    default:
+        break;
+    }
+    return message;
+}
+
 } // namespace lanplay

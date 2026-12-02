@@ -44,6 +44,7 @@ DiscoveryOptions with_defaults(DiscoveryOptions options) {
     }
 #if CLOUDPLAY_PS5
     if (!options.transport_factory) options.transport_factory = make_chiaki_discovery_transport;
+    if (!options.resolve) options.resolve = resolve_ipv4_name;
 #endif
     if (options.max_wait_ms == 0) options.max_wait_ms = 1;
     return options;
@@ -107,7 +108,8 @@ struct DiscoveryService::Impl {
     bool step(uint64_t wait_ms);
     void fail_wakes(const std::vector<size_t> &wakes, uint64_t now, std::vector<ModelEvent> &events);
     void send_wake(size_t index, uint64_t now, std::vector<ModelEvent> &events);
-    void send_probes();
+    void resolve_remote(uint64_t now);
+    void send_probes(uint64_t now);
     void log_broadcast_send(const BroadcastSendResult &result);
     void handle_datagram(const DiscoveryDatagram &datagram, uint64_t now,
                          std::vector<ModelEvent> &events);
@@ -175,7 +177,8 @@ bool DiscoveryService::Impl::step(uint64_t wait_ms) {
 
     for (const size_t index : wakes) send_wake(index, now, events);
     if (now >= next_probe_ms) {
-        send_probes();
+        resolve_remote(now);
+        send_probes(now);
         next_probe_ms = now + kDiscoveryProbeIntervalMs;
     }
 
@@ -227,9 +230,10 @@ void DiscoveryService::Impl::send_wake(size_t index, uint64_t now, std::vector<M
         model.fail_wake(index, now, events);
         return;
     }
-    // IPv4 only: a hostname would make chiaki's getaddrinfo block on DNS.
-    const auto address = parse_ipv4(host.host);
-    if (!address || !is_host_ipv4(*address)) {
+    // IPv4 only: a hostname would make chiaki's getaddrinfo block on DNS (a
+    // remote name was resolved before it could show there).
+    const auto target = model.wake_target(index);
+    if (!target) {
         log("wake_invalid_address", host_detail(index));
         model.fail_wake(index, now, events);
         return;
@@ -242,7 +246,7 @@ void DiscoveryService::Impl::send_wake(size_t index, uint64_t now, std::vector<M
         dropped = paused.load();
         if (!dropped) {
             model.begin_wake(index, now, events);
-            result = transport->send_wake(format_ipv4(*address), *credential, host.ps5);
+            result = transport->send_wake(format_ipv4(target->address), *credential, host.ps5);
         }
     }
     if (dropped) {
@@ -250,11 +254,26 @@ void DiscoveryService::Impl::send_wake(size_t index, uint64_t now, std::vector<M
         log("wake_dropped", host_detail(index));
         return;
     }
-    log("wake_sent", host_detail(index) + " result=" + std::to_string(result));
+    log("wake_sent", host_detail(index) + " result=" + std::to_string(result) +
+                         (target->remote ? " remote=1" : ""));
     if (result != 0) model.fail_wake(index, now, events);
 }
 
-void DiscoveryService::Impl::send_probes() {
+void DiscoveryService::Impl::resolve_remote(uint64_t now) {
+    // One name per probe round: a DNS server that does not answer holds up
+    // this worker (never the UI thread, which only waits for `mutex` and
+    // `send_mutex`), so the others wait for the next rounds.
+    const std::vector<RemoteLookup> lookups = model.remote_lookups(now);
+    if (lookups.empty()) return;
+    const RemoteLookup &lookup = lookups.front();
+    std::optional<uint32_t> address;
+    if (options.resolve) address = options.resolve(lookup.name);
+    const auto news = model.set_remote_address(lookup.index, lookup.name, address, options.clock());
+    if (news)
+        log("remote_lookup", host_detail(lookup.index) + " result=" + (*news ? "1" : "0"));
+}
+
+void DiscoveryService::Impl::send_probes(uint64_t now) {
     BroadcastSendResult broadcast;
     bool probe_failed = false;
     {
@@ -263,6 +282,8 @@ void DiscoveryService::Impl::send_probes() {
         if (paused.load()) return;
         broadcast = transport->send_broadcast();
         for (const ProbeTarget &target : model.probe_targets())
+            probe_failed |= !transport->send_probe(target.address, target.ps5);
+        for (const ProbeTarget &target : model.remote_probe_targets(now))
             probe_failed |= !transport->send_probe(target.address, target.ps5);
     }
     verdict.on_broadcast_sent(broadcast.sent);
@@ -291,10 +312,15 @@ void DiscoveryService::Impl::handle_datagram(const DiscoveryDatagram &datagram, 
     if ((datagram.sender >> 24) == 127 || (self != 0 && datagram.sender == self)) return;
     const auto reply = parse_discovery_reply(datagram.payload, datagram.sender);
     if (!reply) return;
-    (void)discovered.on_reply(*reply, now);
+    // Answers to remote probes (or from any public address reached by
+    // unicast) are not consoles on this network: they are never offered for
+    // registration, imports or the broadcast verdict.
+    const bool remote = model.is_remote_address(datagram.sender);
+    const bool on_lan = !remote && (datagram.via_broadcast || is_private_ipv4(datagram.sender));
+    if (on_lan) (void)discovered.on_reply(*reply, now);
     if (model.on_reply(*reply, now, events)) {
-        verdict.on_known_reply(datagram.via_broadcast, now);
-    } else if (!unregistered_logged) {
+        if (!remote) verdict.on_known_reply(datagram.via_broadcast, now);
+    } else if (on_lan && !unregistered_logged) {
         unregistered_logged = true;
         log("discovery_unregistered_console",
             std::string(" via_broadcast=") + (datagram.via_broadcast ? "1" : "0"));
@@ -303,13 +329,15 @@ void DiscoveryService::Impl::handle_datagram(const DiscoveryDatagram &datagram, 
 
 void DiscoveryService::Impl::handle_events(const std::vector<ModelEvent> &events) {
     for (const ModelEvent &event : events) {
+        const char *route = event.remote ? " remote=1" : "";
         switch (event.kind) {
         case ModelEvent::Kind::Presence:
-            log("host_state",
-                host_detail(event.index) + " state=" + host_presence_name(event.presence));
+            log("host_state", host_detail(event.index) + " state=" +
+                                  host_presence_name(event.presence) + route);
             break;
         case ModelEvent::Kind::HostReady:
-            log("host_ready", host_detail(event.index) + " ms=" + std::to_string(event.elapsed_ms));
+            log("host_ready",
+                host_detail(event.index) + " ms=" + std::to_string(event.elapsed_ms) + route);
             break;
         case ModelEvent::Kind::WakeTimedOut:
             log("wake_timeout", host_detail(event.index));

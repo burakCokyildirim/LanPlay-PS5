@@ -36,7 +36,6 @@ struct AddConsoleView {
     std::string message;
     AddMessageKind kind = AddMessageKind::None;
     std::string cross_hint;
-    std::string square_hint;  // empty: Square does nothing here
     std::string circle_hint;
 };
 
@@ -54,8 +53,6 @@ class AddConsoleSheet;
 struct AddConsoleHooks {
     std::function<std::string()> local_ip;
     std::function<std::vector<ConsoleSummary>()> candidates;  // addable_consoles()
-    // Empty in the default build: there is no saved account, only a typed one.
-    std::function<std::optional<PsnAccountId>()> saved_account;
     std::function<RegistStart(const RegistRequest &)> start_regist;
     std::function<void()> cancel_regist;
     std::function<RegistStatus()> regist_status;
@@ -63,8 +60,6 @@ struct AddConsoleHooks {
     std::function<bool(AddField field, const std::string &initial, AddConsoleSheet &sheet)>
         open_keyboard;
     std::function<bool()> keyboard_busy;
-    // The phone page offers PSN sign-in (LANPLAY_ENABLE_INTERNET builds only).
-    bool phone_signin = false;
 };
 
 class AddConsoleSheet {
@@ -95,7 +90,6 @@ private:
     std::string address() const { return manual() ? typed_address_ : choice_; }
     std::string console_text() const;
     std::string account_text() const;
-    std::optional<PsnAccountId> saved() const;
     void wipe();
 
     AddConsoleHooks hooks_;

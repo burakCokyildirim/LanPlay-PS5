@@ -1,6 +1,6 @@
 # DECISIONS
 
-✅ = locked (change only with user approval; strike through the old text and add the new one, dated). ❓ = open (a phase that depends on it must stop and ask).
+✅ = locked (change only with user approval; strike through the old text and add the new one, dated). ❓ = open (a phase that depends on it must stop and ask). ❌ = rejected (kept for the record).
 
 ## ✅ D-001 · Base: fork Cloud Play, not chiaki-ng from scratch
 2026-11-22. Cloud Play already ships PS5 toolchain/build, VideoDec2 + AGC zero-copy video, Opus/SDL audio, DualSense mapping, socket shim, on-screen keyboard and UI kit, and its bundled chiaki library compiles `regist.c`, `discovery.c`, `discoveryservice.c` and the local branches of `session.c`. Porting chiaki-ng's Qt client would mean redoing all of that. Pinned upstream: `tertiumndatur/ps5-cloud-play@954e970` (2026-10-22). Remote `upstream` stays configured for merges.
@@ -27,5 +27,6 @@ Dev identity: name "LanPlay (dev)", `titleId` PPSA99720, `contentId` IV0000-PPSA
 ## ❓ D-008 · Long-term: stay a fork or upstream LAN mode into Cloud Play
 Not blocking. Revisit after v0.1 feedback. Upstreaming widens reach and shares maintenance; staying a fork keeps product control.
 
-## ❓ D-009 · Internet play (PSN hole punching)
-2026-11-30. Conflicts with D-002 ("No internet play, no PSN sign-in on the jailbroken PS5"), so it needs the user's decision before it is switched on. The code is in the tree and compiled out by default (`LANPLAY_ENABLE_INTERNET=0`). Open points: whether a PSN sign-in on a jailbroken console is acceptable (account risk, tokens on disk), and whether internet play is in scope at all. **Blocks** turning the flag on by default and wiring the sign-in into the setup page of a release.
+## ❌ D-009 · Internet play (PSN hole punching)
+~~2026-11-30. Conflicts with D-002 ("No internet play, no PSN sign-in on the jailbroken PS5"), so it needs the user's decision before it is switched on. The code is in the tree and compiled out by default (`LANPLAY_ENABLE_INTERNET=0`). Open points: whether a PSN sign-in on a jailbroken console is acceptable (account risk, tokens on disk), and whether internet play is in scope at all. **Blocks** turning the flag on by default and wiring the sign-in into the setup page of a release.~~
+2026-12-02 (user): rejected. PSN sign-in on the jailbroken PS5 is ruled out; remote play uses port forwarding or a VPN. The `LANPLAY_ENABLE_INTERNET` code (internet play, the phone page's PSN sign-in, `lan_account.json`) is removed; a console's remote address (README "Play away from home") takes its place. The chiaki-ng ports in `third_party/` stay.
