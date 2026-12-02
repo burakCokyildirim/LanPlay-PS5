@@ -13,7 +13,7 @@
 |:---:|:---:|
 | ![Consoles page](docs/images/consoles.jpg) | ![Settings page](docs/images/settings.jpg) |
 
-> **0.2.0-beta.2 (pre-release, untested on a console):** play away from home through port forwarding or a VPN, with no PSN sign-in anywhere; PIN registration on the PS5 itself, opt-in HDR (experimental), PS4 host fixes, and a crash fix for consoles that cannot display content. Stable: [v0.1.1](https://github.com/burakCokyildirim/LanPlay-PS5/releases/tag/v0.1.1).
+> **0.2.0-beta.3 (pre-release, untested on a console):** [Play over PSN](#play-over-psn) (experimental, off by default): sign in to PSN on your phone, play a PS5 that is not on your network, and let that sign-in fill in the account ID when you add a console; it works when the PS5's DNS blocks Sony. Also play away from home through port forwarding or a VPN, PIN registration on the PS5 itself, opt-in HDR (experimental), PS4 host fixes, and a crash fix for consoles that cannot display content. Stable: [v0.1.1](https://github.com/burakCokyildirim/LanPlay-PS5/releases/tag/v0.1.1).
 
 ## How it works
 
@@ -28,7 +28,7 @@
 | 🌙 **Wake and play** | Starts a console that is in Rest Mode |
 | 📱 **Phone setup** | Link with a PIN, or import from chiaki-ng |
 | 🔎 **Discovery** | Finds consoles and follows IP changes |
-| 🌍 **Away from home** | Port forwarding or a VPN, no PSN sign-in |
+| 🌍 **Away from home** | Port forwarding or a VPN, or Play over PSN (experimental) |
 
 ## Start in three steps
 
@@ -41,7 +41,7 @@
 | **Options + Circle** | End the stream |
 | **Options + Triangle** | PS button on the streamed console |
 
-> Early release, tested on one pair of consoles on one home network. Away from home it needs port forwarding or a VPN ([Play away from home](#play-away-from-home), not yet tested on a console). The host tested so far refuses 1440p; LanPlay then falls back to 1080p.
+> Early release, tested on one pair of consoles on one home network. Away from home it uses port forwarding or a VPN ([Play away from home](#play-away-from-home)) or a PSN sign-in made on your phone ([Play over PSN](#play-over-psn)); neither is tested on a console yet. The host tested so far refuses 1440p; LanPlay then falls back to 1080p.
 
 ## Details
 
@@ -57,8 +57,9 @@
 - **A phone or computer** with a web browser on the same network, to add the
   host.
 - **To add the host by PIN:** the PSN account ID (base64) of the user who plays
-  on the host. Without it, import the host from chiaki-ng instead (see
-  [Add a console](#add-a-console)).
+  on the host, or that user's PSN sign-in on the setup page with
+  [Play over PSN](#play-over-psn) turned on, which fills it in. Without either,
+  import the host from chiaki-ng instead (see [Add a console](#add-a-console)).
 - **Optional, to wake the host from Rest Mode:** on the host, *Settings > System
   > Power Saving > Features Available in Rest Mode*, turn on *Stay Connected to
   the Internet* and *Enable Turning On PS5 from Network*.
@@ -93,7 +94,8 @@ same network. The page offers two ways to add a host.
 1. On the host: *Settings > System > Remote Play > Link Device*. Keep the
    screen with the 8-digit PIN open until LanPlay confirms.
 2. On the setup page, pick the host from the consoles found on the network (or
-   type its IP address), then enter the PIN and the PSN account ID.
+   type its IP address), then enter the PIN and the PSN account ID. Signed in
+   with [Play over PSN](#play-over-psn), the page uses that account instead.
 3. LanPlay shows *Console added* with the console's name, and the console
    appears on the Consoles page.
 
@@ -125,7 +127,7 @@ The Consoles page shows each host as *Ready*, *Standby* (Rest Mode) or
 
 | Button | On the Consoles page |
 |---|---|
-| Cross | Start streaming. A host in Rest Mode is woken first. |
+| Cross | Start streaming. A host in Rest Mode is woken first. A host that is Offline here streams through its remote address, or over PSN when you signed in. |
 | Triangle | Wake a host from Rest Mode without streaming. |
 | Square | Details: addresses, edit the IP (Triangle) or the remote address (Square), remove (Options). Keys are never shown. |
 
@@ -148,6 +150,8 @@ The Consoles page shows each host as *Ready*, *Standby* (Rest Mode) or
 | Video codec | H.265 or H.264. PS4 hosts always use H.264. | H.265 |
 | Show stream statistics | On or Off | Off |
 | Touchpad touch | On: finger positions are sent. Off: only while the touchpad is pressed. | Off |
+| Play over PSN (experimental) | On or Off. See [Play over PSN](#play-over-psn). | Off |
+| PSN sign-in | Cross shows the setup page's address and QR code for signing in, or signs out. | — |
 
 1440p and 2160p are experimental: the host tested so far refuses 1440p. If the host ends
 the session, LanPlay retries once at 1080p. *Touchpad touch* is off by default because some games
@@ -164,8 +168,7 @@ file falls back to the defaults.
 LanPlay can stream a console at home while the client PS5 is somewhere else,
 the way chiaki-ng's manual remote connection works: the home router forwards
 the console's Remote Play ports and LanPlay connects to the home's public
-address with the keys registered at home. Nobody signs in to PSN on the
-jailbroken PS5.
+address with the keys registered at home. No PSN sign-in is needed.
 
 1. **Add the console at home first** (PIN or chiaki-ng import). Its keys work
    from anywhere.
@@ -212,11 +215,76 @@ devices you registered have, but anyone can see that a console answers at
 your address. Remove the forwarding when you no longer need it; a VPN
 exposes nothing. The remote address never appears in LanPlay's log.
 
-**The PSN account ID, without signing in on the PS5:** PIN registration asks
-for the account ID of the user on the host. Import the console from chiaki-ng
-instead (no account ID needed), or sign in to PSN in chiaki-ng on a computer
-(*Register Console › PSN Account-ID › Get Account ID*) and type the ID it
-shows on the setup page.
+**The PSN account ID without a PSN sign-in in LanPlay:** PIN registration
+asks for the account ID of the user on the host. Import the console from
+chiaki-ng instead (no account ID needed), or sign in to PSN in chiaki-ng on a
+computer (*Register Console › PSN Account-ID › Get Account ID*) and type the ID
+it shows on the setup page.
+
+</details>
+
+<details>
+<summary><b id="play-over-psn">Play over PSN (experimental)</b></summary>
+
+Play over PSN reaches a PS5 that is not on the client's network through
+PlayStation Network, the way chiaki-ng's PSN connection does: no port
+forwarding, but a PSN sign-in. It is in every build, off by default, and not
+yet tested on a console. While it is off, LanPlay never contacts Sony and
+stores nothing for it.
+
+**Sign in, on your phone.** Never in the PS5's system settings.
+
+1. On the client PS5: *Settings › Play over PSN (experimental)* → *On*.
+   LanPlay shows its setup page's address as text and as a QR code.
+2. Open that page on a phone on the same network. Under *Play over PSN*, tap
+   *Sign in with PSN*: Sony's own sign-in page opens, as in chiaki-ng. Your
+   password goes to Sony only.
+3. Sony ends on a page that only says "redirect". Copy its whole address
+   (`https://remoteplay.dl.playstation.net/remoteplay/redirect?...code=...`),
+   paste it on the setup page and tap *Finish signing in*. The PS5 trades the
+   code in it for a sign-in; the code works once, for a few minutes.
+
+**Play.** On the Consoles page, Cross on a PS5 that is *Offline* on this
+network and has no remote address asks "Play … over PSN?". LanPlay finds the
+console by its name on your account, so the name must be unique there, and
+Remote Play must be on. The console registers LanPlay anew for every session.
+
+**What is stored, and where.** One file on the client PS5,
+`/download0/lan_psn.json`, written only after you turn the setting on: the PSN
+access and refresh tokens, the access token's expiry and your account ID.
+LanPlay refreshes the access token when it expires. The same sign-in fills in
+the account ID when you add a console by PIN, so nobody types it. The tokens
+never appear in the log, and the setup page only ever learns whether you are
+signed in.
+
+**Sign out.** *Sign out* on the setup page, or Cross on *PSN sign-in* in
+Settings, deletes the tokens and the account ID. Turning *Play over PSN* off
+signs out and deletes the file.
+
+**With nanoDNS or another DNS blocker.** Jailbroken consoles often block
+Sony's servers in DNS. While Play over PSN is on, LanPlay resolves only Sony's
+names (under `playstation.net`, `playstation.com`, `sony.com` and
+`sonyentertainmentnetwork.com`) itself, and only when the console's DNS
+answers them with nothing, 0.0.0.0, a private address or the console itself:
+over DNS-over-HTTPS to 1.1.1.1, then 8.8.8.8, with their certificates checked.
+The system's DNS and its block stay as they are, for the console and for
+every other name. If DNS-over-HTTPS fails as well, LanPlay says so.
+
+**Risks.**
+
+- The same account risk as chiaki-ng: Sony sees a Remote Play client sign in
+  with your account, with chiaki-ng's client ID and permissions.
+- Anyone with FTP access to the client PS5 can read `lan_psn.json` and use your
+  PSN account with it. Sign out before you lend the console, and keep its FTP
+  server off or on a network you trust.
+- It does not work behind every NAT: with strict or carrier-grade NAT on both
+  sides, no direct connection forms. Use port forwarding then
+  ([Play away from home](#play-away-from-home)).
+
+**Compared with Play away from home.** A remote address (port forwarding or a
+VPN) needs access to the home router but no PSN sign-in, and is the more
+reliable route; a console with a remote address always uses it, never PSN.
+Play over PSN needs no router changes, only the sign-in.
 
 </details>
 
@@ -250,7 +318,7 @@ Other problems:
 - **Reporting a bug.** LanPlay writes `/download0/debug.log`. While LanPlay is
   open, FTP shows it as
   `/mnt/sandbox/PPSA99720_000/download0/debug.log`. The log never contains registration keys,
-  PINs or the remote address. Do not share `lan_hosts.json`.
+  PINs, PSN tokens or the remote address. Do not share `lan_hosts.json` or `lan_psn.json`.
 
 </details>
 

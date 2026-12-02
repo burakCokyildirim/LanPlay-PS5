@@ -281,6 +281,31 @@ void cross_picks_the_route() {
     assert(std::string(console_route_name(ConsoleRoute::Lan)) == "lan");
 }
 
+// Offline on the LAN: a remote address first, then PSN when the user signed in
+// ("Play over PSN", PS5 only), else the LAN address anyway.
+void cross_picks_psn_last() {
+    const LanHost away = away_host();
+    const LanHost lan_only = host("Den", "192.0.2.60", true, 0x01);
+    ConsoleAction action = choose_console_action(away, {HostPresence::Offline}, true);
+    assert(action.route == ConsoleRoute::Remote && !action.wake_first);
+    action = choose_console_action(lan_only, {HostPresence::Offline}, true);
+    assert(action.route == ConsoleRoute::Psn && !action.wake_first);
+    assert(choose_console_action(lan_only, {HostPresence::Offline}, false).route ==
+           ConsoleRoute::Lan);
+    assert(choose_console_action(lan_only, {HostPresence::Offline}).route == ConsoleRoute::Lan);
+    // Only for a console that is Offline here: anything discovery sees, or has
+    // not heard from yet, stays on its usual route.
+    for (const HostPresence presence : {HostPresence::Unknown, HostPresence::Ready,
+                                        HostPresence::Standby, HostPresence::Waking})
+        assert(choose_console_action(lan_only, {presence}, true).route == ConsoleRoute::Lan);
+    // PS5 hosts only, and PSN finds consoles by name.
+    assert(choose_console_action(host("Den", "192.0.2.61", false, 0x02),
+                                 {HostPresence::Offline}, true).route == ConsoleRoute::Lan);
+    assert(choose_console_action(host("", "192.0.2.62", true, 0x03), {HostPresence::Offline},
+                                 true).route == ConsoleRoute::Lan);
+    assert(std::string(console_route_name(ConsoleRoute::Psn)) == "psn");
+}
+
 void add_tile_follows_the_last_console() {
     const std::vector<LanHost> one{host("PS5-STOCK", "192.168.1.223", true, 0xca)};
     assert(console_cards(one, {}, 0, kNow).size() == 1);
@@ -332,6 +357,7 @@ int main() {
     cards_mark_the_remote_route();
     details_list_the_remote_address();
     cross_picks_the_route();
+    cross_picks_psn_last();
     empty_state_points_to_the_setup_page();
     counts_consoles();
     page_keys_move_open_and_stream();

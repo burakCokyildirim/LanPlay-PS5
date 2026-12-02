@@ -164,6 +164,32 @@ std::string dump(const json &value) {
     return value.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
 }
 
+// The account ID of a POST /regist body: typed, or the one kept on this PS5.
+Validated<PsnAccountId> regist_account(const json &document,
+                                       const std::optional<PsnAccountId> &saved) {
+    const std::string *text = string_field(document, "psn_account_id");
+    const auto use_saved = document.find("use_saved_account");
+    const bool wants_saved =
+        use_saved != document.end() && use_saved->is_boolean() && use_saved->get<bool>();
+    const bool valid_flag = use_saved == document.end() || use_saved->is_boolean();
+    if (wants_saved && !document.contains("psn_account_id")) {
+        if (!saved)
+            return fail<PsnAccountId>(
+                "no_saved_account",
+                "The PS5 has no saved PSN account ID. Enter the account ID.", 409);
+        Validated<PsnAccountId> result;
+        result.value = saved;
+        return result;
+    }
+    Validated<PsnAccountId> result;
+    if (text && valid_flag && !wants_saved) result.value = decode_psn_account_id(*text);
+    if (!result.value)
+        return fail<PsnAccountId>(
+            "invalid_account_id",
+            "The PSN account ID must be base64 for 8 bytes (12 characters, ending in =).");
+    return result;
+}
+
 } // namespace
 
 std::optional<ValidationError> check_setup_body(std::string_view body) {
@@ -286,7 +312,8 @@ std::optional<MacAddress> parse_mac_text(std::string_view text) {
     return mac;
 }
 
-Validated<RegistRequest> parse_regist_request(std::string_view body) {
+Validated<RegistRequest> parse_regist_request(std::string_view body,
+                                              const std::optional<PsnAccountId> &saved) {
     ValidationError error;
     const auto document = parse_body(body, error);
     if (!document) return fail<RegistRequest>(error.code, error.message, error.http_status);
@@ -300,13 +327,11 @@ Validated<RegistRequest> parse_regist_request(std::string_view body) {
     if (!pin)
         return fail<RegistRequest>("invalid_pin", "The PIN must be the 8 digits shown on the console.");
     request.pin = *pin;
-    const std::string *account_text = string_field(*document, "psn_account_id");
-    const auto account = account_text ? decode_psn_account_id(*account_text) : std::nullopt;
-    if (!account)
-        return fail<RegistRequest>(
-            "invalid_account_id",
-            "The PSN account ID must be base64 for 8 bytes (12 characters, ending in =).");
-    request.psn_account_id = *account;
+    const Validated<PsnAccountId> account = regist_account(*document, saved);
+    if (!account.ok())
+        return fail<RegistRequest>(account.error.code, account.error.message,
+                                   account.error.http_status);
+    request.psn_account_id = *account.value;
     Validated<RegistRequest> result;
     result.value = std::move(request);
     return result;

@@ -22,6 +22,7 @@
 #include "psn_resolve.h"
 #endif
 #include "cloud_ui_view.hpp"
+#include "lan_account.hpp"
 #include "lan_add_console.hpp"
 #include "lan_branding.hpp"
 #include "lan_discovery.hpp"
@@ -33,6 +34,9 @@
 #include "lan_setup_routes.hpp"
 #include "lan_local_ip.hpp"
 #include "lan_state.hpp"
+#include "lan_internet_play.hpp"
+#include "lan_psn_chiaki.hpp"
+#include "lan_psn_dns.hpp"
 #include "lan_stream_client.hpp"
 #include <chiaki/common.h>
 #endif
@@ -158,6 +162,9 @@ enum class SettingRow {
     LanStats,
     LanTouch,
     LanOnExit,
+    // "Play over PSN (experimental)" and its sign-in (lan_account.hpp).
+    PsnPlay,
+    PsnSignin,
     TriggerTest
 };
 
@@ -168,7 +175,8 @@ constexpr SettingRow setting_rows[] = {
 #endif
     SettingRow::LanResolution, SettingRow::LanFps,   SettingRow::LanBitrate,
     SettingRow::LanCodec,      SettingRow::LanHdr,   SettingRow::LanStats,
-    SettingRow::LanTouch,      SettingRow::LanOnExit, SettingRow::TriggerTest,
+    SettingRow::LanTouch,      SettingRow::LanOnExit, SettingRow::PsnPlay,
+    SettingRow::PsnSignin,     SettingRow::TriggerTest,
 };
 
 // The lan_settings field a Settings row edits, if any.
@@ -582,7 +590,8 @@ const char *recovery_label(cloudplay::VideoRecoveryMode mode) {
 
 cloudplay::CloudUiRow settings_row(SettingRow row, const cloudplay::CloudSettings &settings,
                                    const cloudplay::CloudSettings &defaults,
-                                   const lanplay::LanStreamSettings &lan) {
+                                   const lanplay::LanStreamSettings &lan,
+                                   const lanplay::AccountStatus &psn) {
     using namespace cloudplay;
     CloudUiRow result;
     if (const auto field = lan_field(row)) {
@@ -642,6 +651,18 @@ cloudplay::CloudUiRow settings_row(SettingRow row, const cloudplay::CloudSetting
             "Default " + std::string(recovery_label(default_service.video_recovery_mode));
         break;
 #endif
+    case SettingRow::PsnPlay:
+        result.label = "Play over PSN (experimental)";
+        result.value = lanplay::psn_setting_text(psn).play;
+        result.default_value = "Default Off";
+        break;
+    case SettingRow::PsnSignin: {
+        const lanplay::PsnSettingText text = lanplay::psn_setting_text(psn);
+        result.label = "PSN sign-in";
+        result.value = text.signin;
+        result.default_value = text.signin_hint;
+        break;
+    }
     default:
         break;
     case SettingRow::TriggerTest: {
@@ -659,12 +680,13 @@ cloudplay::CloudUiRow settings_row(SettingRow row, const cloudplay::CloudSetting
 
 cloudplay::CloudUiModel settings_ui_model(const cloudplay::CloudSettings &settings,
                                           const cloudplay::CloudSettings &defaults,
-                                          const lanplay::LanStreamSettings &lan, int focused) {
+                                          const lanplay::LanStreamSettings &lan, int focused,
+                                          const lanplay::AccountStatus &psn) {
     using namespace cloudplay;
     CloudUiModel model;
     model.screen = CloudUiScreen::Settings;
     for (int index = 0; index < settings_row_count; ++index) {
-        CloudUiRow row = settings_row(setting_rows[index], settings, defaults, lan);
+        CloudUiRow row = settings_row(setting_rows[index], settings, defaults, lan, psn);
         row.focused = focused == index;
         model.rows.push_back(std::move(row));
     }
@@ -678,6 +700,14 @@ cloudplay::CloudUiModel settings_ui_model(const cloudplay::CloudSettings &settin
         field == lanplay::LanSettingField::Resolution &&
         lanplay::lan_resolution_experimental(lan.resolution))
         model.status = "1440p and 2160p are experimental: the console or the decoder may refuse them.";
+    if (setting_rows[focused] == SettingRow::PsnPlay)
+        model.status = "Experimental. On, LanPlay can play a PS5 that is not on this network through "
+                       "your PSN sign-in, made on the phone page. Off signs out and deletes it.";
+    else if (setting_rows[focused] == SettingRow::PsnSignin)
+        model.status = !psn.enabled ? "Turn on Play over PSN first."
+                       : psn.signed_in
+                           ? "X signs out: this PS5 forgets the PSN tokens and the account ID."
+                           : "Sign in on your phone: X shows the page's address and a QR code.";
     model.controls = "X - Change value · Trigger test applies immediately";
     return model;
 }
@@ -1014,7 +1044,8 @@ int main(int argc, char **argv) {
             "Options + Triangle presses the PS button on the console you stream. The PS button "
             "itself opens the menu of the PS5 running LanPlay.",
             "X streams the selected console, through its remote address when it is not on this "
-            "network; a console in Rest Mode is woken first. Triangle only wakes it.",
+            "network, or over PSN when you turned that on and signed in; a console in Rest Mode "
+            "is woken first. Triangle only wakes it.",
             "The Add a console tile links another console with the PIN of its Link Device screen.",
             "Square shows details: change the IP address, set a remote address for playing away "
             "from home (Square again) or remove the console."}};
@@ -1073,18 +1104,78 @@ int main(int argc, char **argv) {
         }
         return outcome;
     };
+    // "Play over PSN" (experimental, D-009): off until the user turns it on in
+    // Settings. lan_psn.json holds the opt-in and the phone page's sign-in,
+    // which also supplies the account ID for PIN registration.
+    auto psn_tokens = std::make_shared<lanplay::PsnTokenStore>();
+    const std::string psn_loaded = psn_tokens->load();
+    cloudplay::app_log("lan", "psn_loaded", psn_loaded.empty() ? 1 : 0);
+    // A file that cannot be used, or one left over by switching off, goes.
+    if (psn_loaded == "invalid" || (psn_loaded.empty() && !psn_tokens->opted_in()))
+        cloudplay::app_log("lan", "psn_file_removed", psn_tokens->set_opt_in(false) ? 1 : 0);
+    lanplay::LanAccount account(psn_tokens, lanplay::ps5_account_exchange);
+    // Sony's names over DNS-over-HTTPS while PSN play is on (lan_psn_dns.hpp).
+    lanplay::psn_dns_resolver().set_self_address(lanplay::parse_ipv4(local_ip).value_or(0));
+    lanplay::psn_dns_resolver().set_enabled(psn_tokens->opted_in());
+    setup_context.saved_account = [&] { return account.account(); };
+    setup_context.account_status = [&] { return account.status(); };
+    setup_context.start_signin = [&](lanplay::SigninRequest request) {
+        return account.start(std::move(request));
+    };
+    setup_context.sign_out = [&] { return account.sign_out(); };
+    setup_context.login_url = [] { return lanplay::psn_login_url(); };
     // "Add a console" sheet on the Consoles page, on the same worker and save path.
     lanplay::AddConsoleHooks add_hooks;
     add_hooks.local_ip = setup_context.local_ip;
     add_hooks.candidates = [&] {
         return lanplay::addable_consoles(setup_context.discovered(), lan_hosts.hosts, local_ip);
     };
+    add_hooks.saved_account = setup_context.saved_account;
+    add_hooks.phone_signin = [&] { return psn_tokens->opted_in(); };
     add_hooks.start_regist = setup_context.start_regist;
     add_hooks.cancel_regist = [&] { regist.cancel(); };
     add_hooks.regist_status = setup_context.regist_status;
     lanplay::use_ps5_keyboard(add_hooks, ime_ready);
     lanplay::AddConsoleSheet add_console(std::move(add_hooks));
     lanplay::LanSetupRoutes setup_routes(setup_context, add_console_path);
+    lanplay::LanInternetPlay internet_play(psn_tokens, lanplay::make_chiaki_psn_backend());
+    // Settings: the QR code of the phone page, for signing in to PSN there.
+    bool psn_qr_open = false;
+    bool psn_was_signed_in = psn_tokens->ready();
+    auto psn_page_url = [&]() -> std::string {
+        if (local_ip.empty()) return {};
+        return "http://" + local_ip + ":" + std::to_string(setup_http_port) + add_console_path;
+    };
+    // "Play over PSN" switches with X or Left/Right. "PSN sign-in": X shows the
+    // phone page, or signs out.
+    auto psn_setting = [&](SettingRow row, bool cross) {
+        const lanplay::AccountStatus psn = account.status();
+        if (row == SettingRow::PsnPlay) {
+            const bool on = !psn.enabled;
+            const bool saved = account.set_enabled(on);
+            lanplay::psn_dns_resolver().set_enabled(psn_tokens->opted_in());
+            psn_was_signed_in = psn_tokens->ready();
+            if (on) {
+                psn_qr_open = saved;  // sign in on the phone next
+                if (!saved) show_toast("Could not turn on Play over PSN");
+            } else {
+                psn_qr_open = false;
+                show_toast(!saved        ? "Play over PSN is off, but its file could not be deleted"
+                           : psn.signed_in ? "Signed out of PSN. Nothing is kept on this PS5."
+                                           : "Play over PSN is off");
+            }
+            return;
+        }
+        if (!cross) return;
+        if (!psn.enabled) {
+            show_toast("Turn on Play over PSN first");
+        } else if (psn.signed_in) {
+            show_toast(account.sign_out() ? "Signed out of PSN" : "Could not sign out right now");
+            psn_was_signed_in = psn_tokens->ready();
+        } else {
+            psn_qr_open = true;
+        }
+    };
 #if !LANPLAY_ENABLE_CLOUD
     CredentialHttpServer server{settings_store, settings};
     server.set_routes(&setup_routes, false);
@@ -1152,7 +1243,8 @@ int main(int argc, char **argv) {
 #endif
     // Same EGL -> AGC handoff as the cloud stream: release the UI, then start.
     // `remote` streams to the console's remote address (port forwarding).
-    auto start_lan_stream = [&](size_t index, bool remote) {
+    auto start_lan_stream = [&](size_t index, bool remote,
+                                std::shared_ptr<lanplay::PsnLink> internet = {}) {
         if (index >= lan_hosts.hosts.size()) return false;
         consoles.details_open = false;
         if (!streaming_backend_ready) {
@@ -1185,6 +1277,7 @@ int main(int argc, char **argv) {
         options.forward_touchpad_touch = lan_settings.touchpad_touch;
         options.video = lanplay::lan_video_profile(lan_settings, host.ps5);
         options.remote = remote;
+        options.internet = std::move(internet);
         if (!lan_stream->start(host, options)) {
             lan_status = lan_stream->status();
             debug_event("lan_stream_start_failed");
@@ -1245,7 +1338,11 @@ int main(int argc, char **argv) {
                                 std::string(" choice=") + (rest_mode ? "rest_mode" : "keep_on") +
                                     " source=" + source + " sent=" + (sent ? "1" : "0"));
         const std::string name = lan_stream_name;
-        stop_native_stream();
+        // Its teardown talks to PSN; the main loop finishes once it is inactive.
+        if (lan_streaming && lan_stream->request_internet_stop())
+            (void)lan_stream->show_exit_prompt("Closing the PSN session");
+        else
+            stop_native_stream();
         if (rest_mode) show_toast(sent ? name + " is going to Rest Mode" :
                                          "Could not put " + name + " into Rest Mode");
     };
@@ -1254,6 +1351,7 @@ int main(int argc, char **argv) {
             stop_native_stream();
             return;
         }
+        if (lan_stream->internet_stop_pending()) return;
         switch (lan_settings.exit_action) {
         case lanplay::LanExitAction::RestMode: finish_stream_exit(true, "setting"); return;
         case lanplay::LanExitAction::KeepOn: finish_stream_exit(false, "setting"); return;
@@ -1331,13 +1429,17 @@ int main(int argc, char **argv) {
         return true;
     };
     // Cross on a card or in the details sheet: the LAN when discovery found
-    // the console here, else its remote address (choose_console_action). A
-    // console in Rest Mode is woken first, the same way.
+    // the console here, else its remote address, else PSN when signed in
+    // (choose_console_action). A console in Rest Mode is woken first, the same
+    // way. PSN asks first ("Play over PSN").
     auto activate_console = [&](size_t index) {
         if (index >= lan_hosts.hosts.size()) return false;
-        const lanplay::ConsoleAction action =
-            lanplay::choose_console_action(lan_hosts.hosts[index], live_of(index));
+        const lanplay::ConsoleAction action = lanplay::choose_console_action(
+            lan_hosts.hosts[index], live_of(index), psn_tokens->ready());
         if (action.wake_first) return wake_console(index, true);
+        if (action.route == lanplay::ConsoleRoute::Psn &&
+            internet_play.offer(lan_hosts.hosts[index], presence_of(index)))
+            return true;
         // Not heard from yet, or Offline without a remote address: try the
         // LAN anyway, discovery may not see it (A3).
         return start_lan_stream(index, action.route == lanplay::ConsoleRoute::Remote);
@@ -1390,6 +1492,11 @@ int main(int argc, char **argv) {
         }
     };
     auto handle_consoles_key = [&](radio_input_key_t key) {
+        if (internet_play.dialog_open()) {
+            if (key == RADIO_INPUT_CROSS || key == RADIO_INPUT_CIRCLE)
+                internet_play.press(key == RADIO_INPUT_CROSS);
+            return;
+        }
         if (dialog.open) {
             if (key == RADIO_INPUT_CROSS || key == RADIO_INPUT_CIRCLE || key == RADIO_INPUT_OPTIONS)
                 dialog.open = false;
@@ -1470,6 +1577,10 @@ int main(int argc, char **argv) {
         return page != View::Stream;
     };
     auto consoles_modal = [&]() {
+#if CLOUDPLAY_PS5
+        if (view == View::Consoles && internet_play.dialog_open()) return true;
+        if (view == View::Settings && psn_qr_open) return true;
+#endif
         return view == View::Consoles && (consoles.details_open || remove_confirm || dialog.open ||
                                            add_console.is_open());
     };
@@ -1540,7 +1651,9 @@ int main(int argc, char **argv) {
                         const int direction = key == SDLK_LEFT ? -1 : 1;
                         const SettingRow row = setting_rows[focused];
 #if CLOUDPLAY_PS5
-                        if (row == SettingRow::TriggerTest) {
+                        if (row == SettingRow::PsnPlay || row == SettingRow::PsnSignin) {
+                            psn_setting(row, false);
+                        } else if (row == SettingRow::TriggerTest) {
                             apply_trigger_test(direction);
                         } else
 #endif
@@ -1660,7 +1773,11 @@ int main(int argc, char **argv) {
                     navigate_page(-1);
                 if (input.key == RADIO_INPUT_R1 && !modal)
                     navigate_page(1);
-                if (view == View::Settings) {
+                if (view == View::Settings && psn_qr_open) {
+                    if (input.key == RADIO_INPUT_CROSS || input.key == RADIO_INPUT_CIRCLE ||
+                        input.key == RADIO_INPUT_OPTIONS)
+                        psn_qr_open = false;
+                } else if (view == View::Settings) {
                     if (input.key == RADIO_INPUT_UP)
                         focused = (focused + settings_row_count - 1) % settings_row_count;
                     if (input.key == RADIO_INPUT_DOWN)
@@ -1669,7 +1786,9 @@ int main(int argc, char **argv) {
                         input.key == RADIO_INPUT_CROSS) {
                         const int direction = input.key == RADIO_INPUT_LEFT ? -1 : 1;
                         const SettingRow row = setting_rows[focused];
-                        if (row == SettingRow::TriggerTest) {
+                        if (row == SettingRow::PsnPlay || row == SettingRow::PsnSignin) {
+                            psn_setting(row, input.key == RADIO_INPUT_CROSS);
+                        } else if (row == SettingRow::TriggerTest) {
                             apply_trigger_test(direction);
                         } else {
                             change_setting(row, direction);
@@ -1852,6 +1971,23 @@ int main(int argc, char **argv) {
             added->regist_key.fill(0);
             added->morning.fill(0);
         }
+        if (std::optional<lanplay::InternetReady> ready = internet_play.poll()) {
+            const auto entry = std::find_if(
+                lan_hosts.hosts.begin(), lan_hosts.hosts.end(),
+                [&](const lanplay::LanHost &host) { return host.mac == ready->mac; });
+            if (view != View::Consoles || entry == lan_hosts.hosts.end() ||
+                !start_lan_stream(static_cast<size_t>(entry - lan_hosts.hosts.begin()), false,
+                                  ready->link))
+                internet_play.discard(std::move(ready->link));
+        }
+        if (const bool psn_signed_in = psn_tokens->ready(); psn_signed_in != psn_was_signed_in) {
+            psn_was_signed_in = psn_signed_in;
+            if (psn_signed_in) {
+                psn_qr_open = false;
+                show_toast("Signed in to PSN");
+            }
+        }
+        if (view != View::Settings) psn_qr_open = false;
         if (view != View::Consoles) add_console.close();
         add_console.poll(now);
         if (!toast.empty() && now >= toast_until) toast.clear();
@@ -1988,8 +2124,11 @@ int main(int argc, char **argv) {
             const std::string previous = local_ip;
             local_ip = lanplay::local_ipv4_address();
             local_ip_checked_at = now;
-            if (local_ip != previous)
+            if (local_ip != previous) {
                 discovery.set_self_address(lanplay::parse_ipv4(local_ip).value_or(0));
+                lanplay::psn_dns_resolver().set_self_address(
+                    lanplay::parse_ipv4(local_ip).value_or(0));
+            }
         }
 #endif
         if (
@@ -2018,6 +2157,21 @@ int main(int argc, char **argv) {
                     model.dialog_title = dialog.title;
                     model.dialog_lines = dialog.lines;
                 }
+                if (const auto prompt = internet_play.dialog()) {
+                    model.showing_dialog = true;
+                    model.dialog_eyebrow = "PLAY OVER PSN (EXPERIMENTAL)";
+                    model.dialog_title = prompt->title;
+                    model.dialog_lines = prompt->lines;
+                } else if (consoles.selected < lan_hosts.hosts.size() &&
+                           !model.showing_console_details &&
+                           lanplay::choose_console_action(lan_hosts.hosts[consoles.selected],
+                                                          live_of(consoles.selected),
+                                                          psn_tokens->ready())
+                                   .route == lanplay::ConsoleRoute::Psn) {
+                    model.console_stream_hint = "Play over PSN";
+                    if (model.status.empty())
+                        model.status = "Offline here. X plays it over PSN (experimental).";
+                }
                 if (remove_confirm && model.showing_console_details) {
                     model.showing_confirm = true;
                     model.confirm_title = "Remove " + model.details_title + "?";
@@ -2032,11 +2186,27 @@ int main(int argc, char **argv) {
                                        static_cast<int>(lan_hosts.hosts.size()));
                 }
             } else if (view == View::Settings) {
-                CloudUiModel model =
-                    settings_ui_model(settings, build_defaults, lan_settings, focused);
+                CloudUiModel model = settings_ui_model(settings, build_defaults, lan_settings,
+                                                       focused, account.status());
 #if LANPLAY_ENABLE_CLOUD
-                model.status = server.status();
+                if (model.status.empty()) model.status = server.status();
 #endif
+                model.toast = toast;
+                if (psn_qr_open) {
+                    const std::string url = psn_page_url();
+                    model.showing_dialog = true;
+                    model.dialog_eyebrow = "PLAY OVER PSN";
+                    model.dialog_title = "Sign in on your phone";
+                    model.dialog_qr = url;
+                    if (url.empty())
+                        model.dialog_lines = {"This PS5 has no network address yet. Check its "
+                                              "connection, then try again."};
+                    else
+                        model.dialog_lines = {
+                            "On a phone on this network, scan the code or open " + url + ".",
+                            "Tap Sign in with PSN, sign in on Sony's page, then paste the address "
+                            "of its last page there."};
+                }
                 present(std::move(model));
             } else if (view == View::About) {
                 present(about_ui_model());

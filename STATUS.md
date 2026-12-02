@@ -28,6 +28,7 @@ Needed before or during the phases. Claude cannot do these.
 - [ ] **H6 (phase 04):** Find the PSN account ID (base64) of the stock PS5 user, e.g. from chiaki-ng's PSN login. Only needed to test PIN registration without chiaki-ng.
 - [ ] **H7 (phase 05):** Screenshots/video from the TV; prosperostore submission; community posts.
 - [ ] **H8 (remote address):** Home router: DHCP reservation for the stock PS5, forward TCP+UDP 9295 and UDP 9296, 9297, 9302 to it; a public IPv4 or DDNS name (no CGNAT). For the test, the jailbroken PS5 on a phone hotspot.
+- [ ] **H9 (Play over PSN):** Sign in on the phone with the stock PS5 user's PSN account (Remote Play on, a console name that is unique on the account). Test once with nanoDNS on the jailbroken PS5.
 
 ## Known issues / assumptions to verify
 
@@ -41,7 +42,7 @@ Needed before or during the phases. Claude cannot do these.
 
 ## Backlog (post v0.1)
 
-- ~~Internet Remote Play (PSN holepunch)~~ rejected (D-009, 2026-12-02): no PSN sign-in on the jailbroken PS5. Away from home works through a console's remote address (port forwarding, DDNS or a VPN); not tested on a console yet.
+- Internet Remote Play: a console's remote address (port forwarding, DDNS or a VPN) and Play over PSN (D-009: opt-in, signed in on the phone, DNS-over-HTTPS for Sony's names under nanoDNS). Neither tested on a console yet.
 - PS4 host validation, HDR, 1440p/2160p validation, adaptive-trigger parity.
 - Offer the LAN mode upstream to Cloud Play (see D-008).
 
@@ -57,3 +58,4 @@ Needed before or during the phases. Claude cannot do these.
 - 2026-11-29 · Phase 05 (🟡): LanPlay icon, visual README and v0.1.1 published on LanPlay-PS5. Release zip not installed on a device yet. Next: device checks, announcement by the user. Blockers: none.
 - 2026-12-02 · Backlog (🟡): PIN on the PS5, opt-in HDR, PS4 host fixes merged; internet play and PSN sign-in merged but compiled out (D-002 locked, D-009 open). v0.2.0-beta.1 published as pre-release; nothing of it tested on a console. Next: device tests, D-002/D-009 decision. Blockers: user decision.
 - 2026-12-02 · Backlog (🟡): D-009 rejected by the user (no PSN sign-in on the jailbroken PS5); PSN internet play and the phone page's PSN sign-in removed. Added a console's remote address, chiaki-ng's manual remote connection (port forwarding, DDNS or VPN): discovery probes it when the console is quiet on the LAN, Cross wakes and streams through it, the address never reaches the log. Review fixes: LAN first until discovery hears the console, a new DDNS answer forgets the old address, no address on the loading screen, hex IPs are not names. Host tests, web test and PS5 build green; nothing tested on a console. v0.2.0-beta.2 pre-release. Next: hotspot test (H8), device checks of the beta features. Blockers: none.
+- 2026-12-02 · Backlog (🟡): The user approved LanPlay's own opt-in PSN sign-in, done on the phone (D-002 amended, D-009 approved). Play over PSN is back: always built, off by default, sign-in on the setup page (address and QR in Settings), one file `lan_psn.json` that sign-out deletes. Under nanoDNS, LanPlay resolves only Sony's names over DNS-over-HTTPS (getaddrinfo wrap). An Offline console tries its remote address, then PSN, then the LAN. Host tests, web test and PS5 build green; nothing tested on a console. v0.2.0-beta.3 pre-release. Next: device tests H8, H9. Blockers: none.

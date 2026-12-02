@@ -52,10 +52,13 @@ void draw_row(const PaperFrame &frame, const AddConsoleRow &row, const Rect &lin
 }
 
 void draw_sheet_hints(const PaperFrame &frame, const AddConsoleView &view, const Rect &sheet) {
-    std::array<hui::ui::Hint, 2> hints{};
+    std::array<hui::ui::Hint, 3> hints{};
     int count = 0;
     if (!view.cross_hint.empty())
         hints[static_cast<std::size_t>(count++)] = {hui::ui::Button::cross, view.cross_hint.c_str()};
+    if (!view.square_hint.empty())
+        hints[static_cast<std::size_t>(count++)] = {hui::ui::Button::square,
+                                                    view.square_hint.c_str()};
     hints[static_cast<std::size_t>(count++)] = {hui::ui::Button::circle, view.circle_hint.c_str()};
     hui::ui::HintLayout layout;
     layout.size = 34;

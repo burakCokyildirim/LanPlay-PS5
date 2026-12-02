@@ -246,6 +246,12 @@ for symbol in malloc calloc realloc free strdup posix_memalign malloc_usable_siz
 done
 wrap_options+=("--wrap=fcntl")
 wrap_options+=("--wrap=sceSystemServiceHideSplashScreen")
+# "Play over PSN" (src/lan_net_defaults.cpp): libcurl, libevent and getifaddrs
+# defaults that fit this console, and getaddrinfo, which resolves Sony's names
+# over DNS-over-HTTPS when the console's DNS blocks them (only while it is on).
+for symbol in curl_easy_init curl_easy_setopt event_base_new getifaddrs freeifaddrs getaddrinfo; do
+    wrap_options+=("--wrap=$symbol")
+done
 "$sdk_root/bin/prospero-lld" -T "$native/ps5-pie.ld" --eh-frame-hdr "${wrap_options[@]}" \
     --version-script "$native/app-symbols.map" \
     --exclude-libs=ALL \

@@ -29,6 +29,12 @@ struct Fake {
     std::vector<RegistRequest> started;
     bool save_ok = true;
     int saves = 0;
+    std::optional<PsnAccountId> saved_account;
+    AccountStatus account;  // "Play over PSN" off and signed out
+    SigninStart next_signin = SigninStart::Started;
+    std::vector<SigninRequest> signins;
+    bool sign_out_ok = true;
+    std::string login = "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize?x=1";
 
     LanSetupContext context() {
         LanSetupContext c;
@@ -61,6 +67,24 @@ struct Fake {
             }
             return outcome;
         };
+        c.saved_account = [this] { return saved_account; };
+        c.account_status = [this] { return account; };
+        c.start_signin = [this](SigninRequest request) {
+            signins.push_back(std::move(request));
+            if (next_signin == SigninStart::Started) {
+                account.state = SigninState::Running;
+                ++account.attempt;
+            }
+            return next_signin;
+        };
+        c.sign_out = [this] {
+            if (!sign_out_ok) return false;
+            account.signed_in = false;
+            account.state = SigninState::Idle;
+            saved_account.reset();
+            return true;
+        };
+        c.login_url = [this] { return login; };
         return c;
     }
 };
@@ -79,6 +103,7 @@ std::string host_json(const std::string &mac, const std::string &ip) {
 
 void assert_no_secrets(const std::string &body) {
     assert(!contains(body, kRegistHex) && !contains(body, kRpHex));
+    assert(!contains(body, "fake-code") && !contains(body, "CAcGBQQDAgE="));
     assert(!contains(body, "1a2b3c4d") && !contains(body, kAccount) && !contains(body, "12345678"));
 }
 
@@ -227,39 +252,137 @@ void refuses_this_ps5_as_a_host() {
     assert_no_secrets(imported.body);
 }
 
-// D-009 is rejected: no /account/* routes, no PSN sign-in on the page, and
-// the account ID for PIN registration is only ever typed.
-void offers_no_psn_signin() {
+void registers_with_the_saved_account() {
     Fake fake;
     LanSetupRoutes routes(fake.context());
+    const std::string body = R"({"host":"192.168.1.50","pin":"12345678","use_saved_account":true})";
+    const HttpResponse none = call(routes, "POST", "/regist", body);
+    assert(none.code == 409 && contains(none.body, "no_saved_account") && fake.started.empty());
+    fake.saved_account = PsnAccountId{8, 7, 6, 5, 4, 3, 2, 1};
+    const HttpResponse started = call(routes, "POST", "/regist", body);
+    assert(started.code == 202 && fake.started.size() == 1);
+    assert(fake.started[0].psn_account_id == *fake.saved_account);
+    assert_no_secrets(started.body);
+    // Exactly one source for the account ID.
+    for (const std::string &bad :
+         {R"({"host":"192.168.1.50","pin":"12345678","use_saved_account":true,"psn_account_id":")" +
+              std::string(kAccount) + "\"}",
+          std::string(R"({"host":"192.168.1.50","pin":"12345678","use_saved_account":1})"),
+          std::string(R"({"host":"192.168.1.50","pin":"12345678","use_saved_account":false})"),
+          std::string(R"({"host":"192.168.1.50","pin":"12345678"})")}) {
+        const HttpResponse refused = call(routes, "POST", "/regist", bad);
+        assert(refused.code == 400 && contains(refused.body, "invalid_account_id"));
+        assert_no_secrets(refused.body);
+    }
+    assert(call(routes, "POST", "/regist",
+                R"({"host":"192.168.1.215","pin":"12345678","use_saved_account":true})").code == 400);
+    assert(fake.started.size() == 1);
+}
+
+// A context without the account hooks: none of the /account/* routes exist.
+LanSetupContext without_psn(Fake &fake) {
+    LanSetupContext c = fake.context();
+    c.saved_account = nullptr;
+    c.account_status = nullptr;
+    c.start_signin = nullptr;
+    c.sign_out = nullptr;
+    c.login_url = nullptr;
+    return c;
+}
+
+void needs_every_account_hook() {
+    Fake fake;
+    fake.saved_account = PsnAccountId{8, 7, 6, 5, 4, 3, 2, 1};  // must not be reachable
+    LanSetupRoutes routes(without_psn(fake));
     for (const char *path : {"/account/status", "/account/login"}) assert(!routes.serves("GET", path));
-    for (const char *path : {"/account/signin", "/account/forget"}) assert(!routes.serves("POST", path));
-    // Even when handed over directly, they are not found.
+    for (const char *path : {"/account/signin", "/account/signout"}) assert(!routes.serves("POST", path));
     assert(routes.handle(HttpRequest{"GET", "/account/login", ""}).code == 404);
-    assert(routes.handle(HttpRequest{"POST", "/account/signin", "{}"}).code == 404);
-    assert(routes.handle(HttpRequest{"POST", "/account/forget", "{}"}).code == 404);
-
-    const HttpResponse page = call(routes, "GET", "/");
-    assert(page.code == 200 && contains(page.body, "Add a console"));
-    assert(!contains(page.body, "signin") && !contains(page.body, "Sign in to PSN") &&
-           !contains(page.body, "playstation.net") && !contains(page.body, "use-saved") &&
-           !contains(page.body, "/account/"));
-
-    // Nothing is kept to fall back on: a body without the ID is refused.
+    assert(routes.handle(HttpRequest{"POST", "/account/signout", "{}"}).code == 404);
+    assert(fake.signins.empty());
     const HttpResponse saved = call(routes, "POST", "/regist",
                                     R"({"host":"192.168.1.50","pin":"12345678","use_saved_account":true})");
-    assert(saved.code == 400 && contains(saved.body, "invalid_account_id") && fake.started.empty());
-    const HttpResponse typed = call(routes, "POST", "/regist",
-                                    R"({"host":"192.168.1.50","pin":"12345678","psn_account_id":")" +
-                                        std::string(kAccount) + "\"}");
-    assert(typed.code == 202 && fake.started.size() == 1);
-    assert_no_secrets(typed.body);
+    assert(saved.code == 409 && contains(saved.body, "no_saved_account") && fake.started.empty());
+}
+
+// One page in every build: its PSN part stays hidden until /account/status
+// says "Play over PSN" is on.
+void serves_one_page() {
+    Fake fake;
+    LanSetupRoutes routes(fake.context());
+    LanSetupRoutes plain(without_psn(fake));
+    const std::string page = call(routes, "GET", "/").body;
+    assert(page == call(plain, "GET", "/").body);
+    assert(contains(page, "id=\"psn\" hidden") && contains(page, "id=\"signin\""));
+    assert(contains(page, "Sign in with PSN"));
+}
+
+void psn_off_offers_no_sign_in() {
+    Fake fake;
+    LanSetupRoutes routes(fake.context());
+    const HttpResponse status = call(routes, "GET", "/account/status");
+    assert(status.code == 200 && contains(status.body, R"("enabled":false)"));
+    assert(contains(status.body, R"("signed_in":false)"));
+    const HttpResponse login = call(routes, "GET", "/account/login");
+    assert(login.code == 409 && contains(login.body, "psn_off") && !contains(login.body, "oauth"));
+    fake.next_signin = SigninStart::Off;
+    const HttpResponse signin = call(routes, "POST", "/account/signin",
+        R"({"redirect_url":"https://remoteplay.dl.playstation.net/remoteplay/redirect?code=fake-code"})");
+    assert(signin.code == 409 && contains(signin.body, "psn_off") && contains(signin.body, "Settings"));
+    assert_no_secrets(signin.body);
+}
+
+void signs_in_and_out_with_booleans_only() {
+    Fake fake;
+    fake.account.enabled = true;
+    LanSetupRoutes routes(fake.context());
+    assert(!routes.serves("GET", "/account/signin") && !routes.serves("POST", "/account/status"));
+    assert(!routes.serves("POST", "/account/forget"));
+    const HttpResponse login = call(routes, "GET", "/account/login");
+    assert(login.code == 200 && contains(login.body, "/2.0/oauth/authorize"));
+    fake.login.clear();
+    assert(call(routes, "GET", "/account/login").code == 500);
+
+    const std::string good =
+        R"({"redirect_url":"https://remoteplay.dl.playstation.net/remoteplay/redirect?code=fake-code"})";
+    const HttpResponse started = call(routes, "POST", "/account/signin", good);
+    assert(started.code == 202 && contains(started.body, R"("state":"running")"));
+    assert(contains(started.body, R"("attempt":1)"));
+    assert(fake.signins.size() == 1);
+    assert_no_secrets(started.body);
+    const HttpResponse bad = call(routes, "POST", "/account/signin",
+                                  R"({"redirect_url":"https://example.net/?code=fake-code"})");
+    assert(bad.code == 400 && contains(bad.body, "invalid_redirect") && fake.signins.size() == 1);
+    assert_no_secrets(bad.body);
+    fake.next_signin = SigninStart::Busy;
+    assert(call(routes, "POST", "/account/signin", good).code == 409);
+    fake.next_signin = SigninStart::Failed;
+    assert(call(routes, "POST", "/account/signin", good).code == 500);
+
+    fake.account.signed_in = true;
+    fake.account.state = SigninState::Done;
+    fake.saved_account = PsnAccountId{8, 7, 6, 5, 4, 3, 2, 1};
+    const HttpResponse status = call(routes, "GET", "/account/status");
+    assert(status.code == 200 && contains(status.body, R"("signed_in":true)"));
+    assert(contains(status.body, R"("enabled":true)"));
+    assert_no_secrets(status.body);
+    for (const char *field : {"account", "token", "refresh", "access", "user_id", "expiry"})
+        assert(!contains(status.body, field));
+    fake.sign_out_ok = false;
+    assert(call(routes, "POST", "/account/signout", "{}").code == 409);
+    fake.sign_out_ok = true;
+    const HttpResponse out = call(routes, "POST", "/account/signout", "{}");
+    assert(out.code == 200 && contains(out.body, R"("signed_in":false)"));
+    assert(contains(out.body, R"("enabled":true)") && !fake.saved_account);
 }
 
 } // namespace
 
 int main() {
-    offers_no_psn_signin();
+    registers_with_the_saved_account();
+    needs_every_account_hook();
+    serves_one_page();
+    psn_off_offers_no_sign_in();
+    signs_in_and_out_with_booleans_only();
     serves_only_its_routes();
     lists_consoles_without_keys();
     registers_with_a_pin();

@@ -2,8 +2,6 @@
 
 Every file edited under `third_party/` or `vendor/` must have a row here **before** the edit (the PreToolUse hook checks for the backticked path). Port upstream chiaki-ng code where possible; reference: `streetpea/chiaki-ng@43728af` (2026-11-03).
 
-The rows marked "internet" stay although the app no longer uses PSN hole punching (D-009 rejected, 2026-12-02): they are unchanged upstream files that libchiaki still builds, and keeping them keeps later chiaki-ng merges cheap.
-
 | Path | Phase | Reason | Upstream reference |
 |---|---|---|---|
 | `third_party/chiaki-cloud/lib/src/ctrl.c` | 01 | PS5 sends no usable adaptive trigger effects without `RP-PadProcNo: 3` in the ctrl request (LAN test: only the reset effect arrived while driving). | `27ab96fd` Ask a PS5 for trigger effects the controller can apply |

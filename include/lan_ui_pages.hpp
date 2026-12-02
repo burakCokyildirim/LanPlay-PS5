@@ -5,9 +5,12 @@
 
 #include "cloud_ui_view.hpp"
 #include "gfx/draw_list.hpp"
+#include "qr/qrcodegen.h"
 #include "ui/fonts.hpp"
 #include "ui/motion.hpp"
 
+#include <array>
+#include <cstdint>
 #include <string>
 
 namespace lanplay {
@@ -46,6 +49,9 @@ public:
     void screen_changed();
     void draw_consoles(const PaperFrame &frame, const cloudplay::CloudUiModel &model);
     void draw_about(const PaperFrame &frame);
+    // The message dialog (showing_dialog), with a QR code of dialog_qr beside
+    // its lines when that is set. Also drawn over the Settings rows.
+    void draw_dialog(const PaperFrame &frame, const cloudplay::CloudUiModel &model);
 
 private:
     void draw_card(const PaperFrame &frame, const ConsoleCard &card, int slot, bool focused,
@@ -53,12 +59,16 @@ private:
     void draw_empty(const PaperFrame &frame, const cloudplay::CloudUiModel &model);
     void draw_details(const PaperFrame &frame, const cloudplay::CloudUiModel &model);
     void draw_confirm(const PaperFrame &frame, const cloudplay::CloudUiModel &model);
-    void draw_dialog(const PaperFrame &frame, const cloudplay::CloudUiModel &model);
+    bool prepare_qr(const std::string &text);
+    void draw_qr(const PaperFrame &frame, const hui::gfx::Rect &box) const;
 
     hui::ui::SpringRect focus_ring_;
     bool focus_ring_ready_ = false;
     std::string cards_signature_;
     float cards_age_ = 0.0f;
+    std::string qr_text_;
+    std::array<std::uint8_t, qrcodegen_BUFFER_LEN_MAX> qr_{};
+    int qr_size_ = 0;
 };
 
 } // namespace lanplay

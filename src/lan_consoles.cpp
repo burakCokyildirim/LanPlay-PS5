@@ -35,18 +35,26 @@ bool shown_remote(const LanHost &host, const ConsoleLive &live) {
 } // namespace
 
 const char *console_route_name(ConsoleRoute route) {
-    return route == ConsoleRoute::Remote ? "remote" : "lan";
+    switch (route) {
+    case ConsoleRoute::Remote: return "remote";
+    case ConsoleRoute::Psn: return "psn";
+    case ConsoleRoute::Lan: break;
+    }
+    return "lan";
 }
 
-ConsoleAction choose_console_action(const LanHost &host, const ConsoleLive &live) {
+ConsoleAction choose_console_action(const LanHost &host, const ConsoleLive &live, bool psn_ready) {
     if (answers(live.presence)) {
         const ConsoleRoute route = shown_remote(host, live) ? ConsoleRoute::Remote : ConsoleRoute::Lan;
         return ConsoleAction{route, live.presence != HostPresence::Ready};
     }
-    // Offline on the LAN: the remote address. Not heard from yet: the LAN, as
-    // at home the public address only works with NAT loopback.
-    const bool remote = live.presence == HostPresence::Offline && !host.remote_host.empty();
-    return ConsoleAction{remote ? ConsoleRoute::Remote : ConsoleRoute::Lan, false};
+    // Not heard from yet: the LAN, as at home the public address only works
+    // with NAT loopback. Offline on the LAN: the remote address, else PSN.
+    if (live.presence != HostPresence::Offline) return ConsoleAction{ConsoleRoute::Lan, false};
+    if (!host.remote_host.empty()) return ConsoleAction{ConsoleRoute::Remote, false};
+    // PSN lists PS5 consoles by name only (match_psn_device).
+    if (psn_ready && host.ps5 && !host.nickname.empty()) return ConsoleAction{ConsoleRoute::Psn, false};
+    return ConsoleAction{ConsoleRoute::Lan, false};
 }
 
 std::string console_presence_label(const ConsoleLive &live) {

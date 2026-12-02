@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PSN code -> account ID exchange with a fake transport. Fake values only.
+#include "http_trace_quiet.hpp"
 #include "psn_account_exchange.hpp"
 
 #include <cassert>
@@ -63,6 +64,29 @@ void validates_the_redirect_url() {
         "https://remoteplay.dl.playstation.net/remoteplay/redirect?postcode=12"));
     assert(!valid_psn_redirect(kRedirect + "a b"));
     assert(!valid_psn_redirect(kRedirect + std::string(9000, 'a')));
+    // Only that exact origin and path, before the query.
+    for (const char *other : {
+             "HTTPS://remoteplay.dl.playstation.net/remoteplay/redirect?code=a",
+             "https://REMOTEPLAY.dl.playstation.net/remoteplay/redirect?code=a",
+             "https://remoteplay.dl.playstation.net:443/remoteplay/redirect?code=a",
+             "https://user@remoteplay.dl.playstation.net/remoteplay/redirect?code=a",
+             "https://remoteplay.dl.playstation.net@example.net/remoteplay/redirect?code=a",
+             "https://evilremoteplay.dl.playstation.net/remoteplay/redirect?code=a",
+             "https://remoteplay.dl.playstation.net.example.net/remoteplay/redirect?code=a",
+             "https://example.net/remoteplay/redirect?code=a",
+             "https://remoteplay.dl.playstation.net/remoteplay/redirect/?code=a",
+             "https://remoteplay.dl.playstation.net/remoteplay/redirectx?code=a",
+             "https://remoteplay.dl.playstation.net/remoteplay/Redirect?code=a",
+             "https://remoteplay.dl.playstation.net/remoteplay/../remoteplay/redirect?code=a",
+             "https://remoteplay.dl.playstation.net/remoteplay/redirect#?code=a",
+             "https://remoteplay.dl.playstation.net/remoteplay/redirect?x=1#code=a",
+             "https://remoteplay.dl.playstation.net/remoteplay/redirect?code=&cid=1",
+             "https://remoteplay.dl.playstation.net/remoteplay/redirect?error=access_denied",
+             " https://remoteplay.dl.playstation.net/remoteplay/redirect?code=a",
+             "https://remoteplay.dl.playstation.net/remoteplay/redirect?code=a\t",
+             "https://remoteplay.dl.playstation.net/remoteplay/redirect?code=\xC3\xA4"})
+        assert(!valid_psn_redirect(other));
+    assert(valid_psn_redirect(kRedirect + "v3.AbC_-~%2F&cid=a1b2"));
 }
 
 void decodes_the_code() {
@@ -134,10 +158,17 @@ void reports_each_failure_without_data() {
                       E::BadResponse, 2);
 }
 
-void wipes_secrets() {
+void wipes_and_silences() {
     std::string secret = "fake-secret";
     wipe_secret(secret);
     assert(secret.empty());
+    assert(!HttpTraceQuiet::active());
+    {
+        const HttpTraceQuiet outer;
+        const HttpTraceQuiet inner;
+        assert(HttpTraceQuiet::active());
+    }
+    assert(!HttpTraceQuiet::active());
 }
 
 } // namespace
@@ -148,7 +179,7 @@ int main() {
     encodes_base64();
     exchanges_a_code_for_the_account();
     reports_each_failure_without_data();
-    wipes_secrets();
+    wipes_and_silences();
     std::puts("test_psn_account_exchange: ok");
     return 0;
 }

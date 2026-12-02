@@ -320,7 +320,13 @@ struct CloudUiView::Impl {
             }
         }
         draw_status(model);
-        draw_hints(model, scene);
+        if (model.showing_dialog) {
+            // LanPlay's Settings: the phone page's QR code for the PSN sign-in.
+            const lanplay::PaperFrame frame{scene, overlay, fonts, kPalette, clock, 0.0f};
+            lan_pages.draw_dialog(frame, model);
+        } else {
+            draw_hints(model, scene);
+        }
     }
 
     void draw_filter(const std::string &label, const Rect &rect, bool focused, bool search,

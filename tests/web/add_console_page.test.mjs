@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runs the in-browser chiaki-ng .ini decoder from include/add_console_page.hpp
 // in Node and compares it with tools/lan/chiaki-ini-to-hosts.py on synthetic
-// exports with fake keys. Also checks the page's CSP script hash, its wiring
-// and the PIN and import flows against a fake PS5.
+// exports with fake keys. Also checks the page's CSP script hash, its wiring,
+// and the PSN sign-in ("Play over PSN") against a fake PS5.
 //
 //   node tests/web/add_console_page.test.mjs      (or: make web-test)
 
@@ -22,45 +22,45 @@ const script = join(root, 'tools/lan/chiaki-ini-to-hosts.py');
 // ---- page pieces ---------------------------------------------------------
 
 const parts = [...header.matchAll(/std::string_view (\w+) = R"(LANPLAY_\w+)\(([\s\S]*?)\)\2"/g)]
-  .map((m) => ({ name: m[1], text: m[3] }));
+  .map((m) => ({ name: m[1], delimiter: m[2], text: m[3] }));
 assert.deepEqual(parts.map((p) => p.name),
   ['kAddConsolePageHead', 'kAddConsolePageForm', 'kAddConsoleLogicJs', 'kAddConsoleAppJs',
     'kAddConsoleAppInitJs', 'kAddConsolePageTail']);
-const piece = Object.fromEntries(parts.map((p) => [p.name, p.text]));
-const markup = piece.kAddConsolePageHead + piece.kAddConsolePageForm;
-const logicJs = piece.kAddConsoleLogicJs;
-const appJs = piece.kAddConsoleAppJs + piece.kAddConsoleAppInitJs;
+const piece = Object.fromEntries(parts.map((p) => [p.name, p]));
+// One page for every build: the PSN part is there, hidden until the PS5 says
+// "Play over PSN" is on.
+const markup = piece.kAddConsolePageHead.text + piece.kAddConsolePageForm.text;
+const logicJs = piece.kAddConsoleLogicJs.text;
+const appJs = piece.kAddConsoleAppJs.text + piece.kAddConsoleAppInitJs.text;
 const scriptText = logicJs + appJs;
-const pageText = markup + scriptText + piece.kAddConsolePageTail;
-const head = piece.kAddConsolePageHead;
+const page = markup + scriptText + piece.kAddConsolePageTail.text;
+const head = piece.kAddConsolePageHead.text;
 
 function checkPage() {
-  assert.ok(piece.kAddConsolePageForm.endsWith('<script>') && piece.kAddConsolePageTail.startsWith('</script>'),
-    'one inline script');
+  const tail = piece.kAddConsolePageTail.text;
+  assert.ok(piece.kAddConsolePageForm.text.endsWith('<script>') && tail.startsWith('</script>'), 'one inline script');
   const csp = /script-src ((?:'sha256-[^']+' ?)+);/.exec(head);
-  assert.ok(csp, 'CSP meta with a script hash');
+  assert.ok(csp, 'CSP meta with script hashes');
   const listed = [...csp[1].matchAll(/'sha256-([^']+)'/g)].map((m) => m[1]);
   const hash = createHash('sha256').update(scriptText, 'utf8').digest('base64');
   assert.deepEqual(listed, [hash], `CSP script hash is stale: set script-src 'sha256-${hash}' in kAddConsolePageHead`);
-  assert.ok(!/https?:\/\//.test(pageText), 'page loads nothing from other hosts');
+  assert.ok(!/https?:\/\//.test(page), 'page loads nothing from other hosts');
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(scriptText),
     'no HTML injection sinks');
   assert.ok(!/\son[a-z]+=/.test(markup), 'no inline event handlers (blocked by the CSP)');
   for (const [, id] of appJs.matchAll(/\$\('([a-z-]+)'\)/g))
     assert.ok(markup.includes(`id="${id}"`), `element #${id} exists`);
-  for (const path of ['/consoles', '/regist', '/regist/status', '/hosts/import'])
+  for (const path of ['/consoles', '/regist', '/regist/status', '/hosts/import', '/account/status',
+    '/account/login', '/account/signin', '/account/signout'])
     assert.ok(appJs.includes(`'${path}'`), `page uses ${path}`);
-  assert.ok(Buffer.byteLength(pageText) < 48 * 1024, 'page stays small');
-  // No PSN sign-in at all (D-002; D-009 rejected): the account ID is typed.
-  assert.ok(!pageText.includes('/account/'), 'the page never calls /account/*');
-  assert.ok(!/signin|sign[ -]in to|signing in|playstation\.net|sonyentertainmentnetwork|redirect|use-saved|use_saved/i.test(pageText),
-    'the page does not mention PSN sign-in');
+  assert.ok(/<section[^>]*id="psn"[^>]*hidden/.test(markup), 'the PSN part starts hidden');
+  assert.ok(Buffer.byteLength(page) < 56 * 1024, 'page stays small');
 }
 
 // ---- decoder under test --------------------------------------------------
 
-const { ChiakiIni, AddConsoleInput } =
-  vm.runInThisContext(logicJs + '\n;({ ChiakiIni, AddConsoleInput });', { filename: 'logic.js' });
+const { ChiakiIni, AddConsoleInput, SigninInput } =
+  vm.runInThisContext(logicJs + '\n;({ ChiakiIni, AddConsoleInput, SigninInput });', { filename: 'logic.js' });
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 // ---- Qt INI writer (QSettingsPrivate::iniEscapedString) for fixtures -----
@@ -319,6 +319,40 @@ function checkInputs() {
   }
 }
 
+function checkSignin() {
+  const { normalizeRedirect, isLoginUrl } = SigninInput;
+  const { registBody } = AddConsoleInput;
+  const redirect = 'https://remoteplay.dl.playstation.net/remoteplay/redirect?code=v3.abc&cid=1';
+  assert.equal(normalizeRedirect(`  ${redirect}\n`), redirect);
+  // Only Sony's redirect page: that exact origin and path, with a code.
+  for (const bad of ['', 'code=abc', 'https://remoteplay.dl.playstation.net/remoteplay/redirect',
+    'https://remoteplay.dl.playstation.net/remoteplay/redirect?code=',
+    'https://remoteplay.dl.playstation.net/remoteplay/redirect?error=login_required',
+    'http://remoteplay.dl.playstation.net/remoteplay/redirect?code=abc',
+    'https://remoteplay.dl.playstation.net.evil.test/remoteplay/redirect?code=abc',
+    'https://evilremoteplay.dl.playstation.net/remoteplay/redirect?code=abc',
+    'https://remoteplay.dl.playstation.net/other?code=abc',
+    'https://remoteplay.dl.playstation.net/remoteplay/redirect/?code=abc',
+    'https://remoteplay.dl.playstation.net/remoteplay/Redirect?code=abc',
+    'https://remoteplay.dl.playstation.net:443/remoteplay/redirect?code=abc',
+    'https://remoteplay.dl.playstation.net:8443/remoteplay/redirect?code=abc',
+    'https://user@remoteplay.dl.playstation.net/remoteplay/redirect?code=abc',
+    'https://remoteplay.dl.playstation.net/remoteplay/redirect#code=abc',
+    'HTTPS://REMOTEPLAY.DL.PLAYSTATION.NET/remoteplay/redirect?code=abc',
+    `${redirect} x`, `${redirect}${'a'.repeat(9000)}`, null, undefined, 42])
+    assert.equal(normalizeRedirect(bad), null, String(bad).slice(0, 80));
+  assert.ok(isLoginUrl('https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize?x=1'));
+  for (const bad of ['', 'javascript:alert(1)', 'http://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize',
+    'https://auth.api.sonyentertainmentnetwork.com.evil.test/2.0/oauth/authorize',
+    'https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/token', '/consoles', null, undefined])
+    assert.ok(!isLoginUrl(bad), String(bad));
+  // The signed-in account is used by name only; its value never reaches the page.
+  assert.deepEqual(plain(registBody('192.0.2.50', '12345678', null)),
+    { host: '192.0.2.50', pin: '12345678', use_saved_account: true });
+  assert.deepEqual(plain(registBody('192.0.2.50', '12345678', 'AQIDBAUGBwg=')),
+    { host: '192.0.2.50', pin: '12345678', psn_account_id: 'AQIDBAUGBwg=' });
+}
+
 // ---- the whole page script against a minimal DOM and a fake PS5 ----------
 
 class FakeElement {
@@ -337,7 +371,14 @@ class FakeElement {
 
 function loadPage(server) {
   const elements = new Map();
-  for (const [, id] of markup.matchAll(/\sid="([a-z-]+)"/g)) elements.set(id, new FakeElement(id));
+  // Every start tag with an id, hidden when the markup says so.
+  for (const [tag] of markup.matchAll(/<[a-z0-9]+\s[^>]*>/g)) {
+    const id = /\sid="([a-z-]+)"/.exec(tag);
+    if (!id) continue;
+    const element = new FakeElement(id[1]);
+    element.hidden = /\shidden(?=[\s>])/.test(tag);
+    elements.set(id[1], element);
+  }
   const calls = [];
   // Elements the script creates become reachable by id once it sets one.
   const createElement = () => new Proxy(new FakeElement(), {
@@ -365,31 +406,151 @@ function loadPage(server) {
 
 const settle = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => setImmediate(r)); };
 
-// PIN registration: the typed account ID is sent, nothing else is asked for.
-async function checkPinFlow() {
-  let regist = null;
-  const { $, calls } = loadPage((method, path, body) => {
+// A fake PS5 with the /account/* routes. `psn` is what GET /account/status
+// says; the page only ever sees these booleans.
+function fakePs5(psn) {
+  const state = { psn, signinReply: { status: 202 }, outcome: { state: 'done', message: 'Signed in.', signed_in: true },
+    regist: null, signouts: 0 };
+  state.server = (method, path, body) => {
     const route = `${method} ${path}`;
     if (route === 'GET /consoles') return { status: 200, data: { registered: [], discovered: [
-      { nickname: 'PS5-STOCK', mac: 'aa:bb:cc:dd:ee:01', host: '192.168.1.50', ps5: true, state: 'ready' }] } };
+      { nickname: 'PS5-STOCK', mac: 'aa:bb:cc:dd:ee:01', host: '192.0.2.50', ps5: true, state: 'ready' }] } };
+    if (route === 'GET /account/status') {
+      if (state.psn.state === 'running') Object.assign(state.psn, state.outcome);
+      return { status: 200, data: { ...state.psn } };
+    }
+    if (route === 'GET /account/login') {
+      if (!state.psn.enabled) return { status: 409, data: { status: 'psn_off', message: 'Off.' } };
+      return { status: 200, data: { url: 'https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize?x=1' } };
+    }
+    if (route === 'POST /account/signin') {
+      if (state.signinReply.status !== 202) return state.signinReply;
+      state.psn.state = 'running';
+      state.psn.attempt++;
+      return { status: 202, data: { ...state.psn } };
+    }
+    if (route === 'POST /account/signout') {
+      state.signouts++;
+      Object.assign(state.psn, { state: 'idle', message: '', signed_in: false });
+      return { status: 200, data: { ...state.psn } };
+    }
     if (route === 'POST /regist') {
-      regist = body;
+      state.regist = body;
       return { status: 202, data: { state: 'running', message: '', attempt: 1 } };
     }
     if (route === 'GET /regist/status') return { status: 200, data: { state: 'done', message: 'Console added', attempt: 1 } };
     throw new Error(`unexpected request ${route}`);
-  });
+  };
+  return state;
+}
+
+const offStatus = () => ({ enabled: false, signed_in: false, state: 'idle', message: '', attempt: 0 });
+const onStatus = () => ({ enabled: true, signed_in: false, state: 'idle', message: '', attempt: 0 });
+
+// "Play over PSN" off on the PS5: no sign-in on the page, a typed account ID,
+// and no /account/* request besides the status.
+async function checkPsnOffFlow() {
+  const ps5 = fakePs5(offStatus());
+  const { $, calls } = loadPage(ps5.server);
   await settle();
-  $('console').value = '192.168.1.50';
+  assert.equal($('psn').hidden, true);
+  assert.equal($('account-wrap').hidden, false);
+  assert.equal($('saved-account').hidden, true);
+  assert.equal($('use-saved').hidden, true);
+  assert.equal($('login').href, '');
+  $('console').value = '192.0.2.50';
   $('pin').value = '1234 5678';
   $('account').value = '';
   await $('pin-form').fire('submit');
-  assert.equal(regist, null, 'no account ID, no request');
+  assert.equal(ps5.regist, null, 'no account ID, no request');
   assert.equal($('pin-status').dataset.kind, 'error');
   $('account').value = 'AQIDBAUGBwg=';
   await $('pin-form').fire('submit');
-  assert.deepEqual(regist, { host: '192.168.1.50', pin: '12345678', psn_account_id: 'AQIDBAUGBwg=' });
-  assert.ok(!calls.some((c) => c.path.startsWith('/account/')));
+  assert.deepEqual(ps5.regist, { host: '192.0.2.50', pin: '12345678', psn_account_id: 'AQIDBAUGBwg=' });
+  assert.deepEqual(calls.filter((c) => c.path.startsWith('/account/')).map((c) => c.path), ['/account/status']);
+}
+
+async function checkSigninFlow() {
+  const ps5 = fakePs5(onStatus());
+  const { $, calls } = loadPage(ps5.server);
+  await settle();
+  assert.equal($('psn').hidden, false);
+  assert.equal($('psn-out').hidden, false);
+  assert.equal($('psn-in').hidden, true);
+  assert.equal($('login').href, 'https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize?x=1');
+  assert.equal($('account-wrap').hidden, false);
+
+  // A wrong paste is refused without a request, and stays in the field.
+  $('redirect').value = 'https://example.net/?code=abc';
+  await $('signin').fire('click');
+  assert.equal($('signin-status').dataset.kind, 'error');
+  assert.equal($('redirect').value, 'https://example.net/?code=abc');
+  assert.ok(!calls.some((c) => c.path === '/account/signin'));
+
+  const redirect = 'https://remoteplay.dl.playstation.net/remoteplay/redirect?code=v3.abc';
+  $('redirect').value = redirect;
+  await $('signin').fire('click');
+  assert.deepEqual(calls.find((c) => c.path === '/account/signin').body, { redirect_url: redirect });
+  assert.equal($('signin-status').dataset.kind, 'ok');
+  assert.equal($('redirect').value, '', 'the used address is cleared');
+  assert.equal($('psn-out').hidden, true);
+  assert.equal($('psn-in').hidden, false);
+  assert.equal($('saved-account').hidden, false);
+  assert.equal($('account-wrap').hidden, true);
+
+  // Registration then names the signed-in account instead of sending one.
+  $('console').value = '192.0.2.50';
+  $('pin').value = '1234 5678';
+  await $('pin-form').fire('submit');
+  assert.deepEqual(ps5.regist, { host: '192.0.2.50', pin: '12345678', use_saved_account: true });
+
+  // "Use another account ID" brings the field back and its value is sent.
+  $('other-account').fire('click');
+  assert.equal($('account-wrap').hidden, false);
+  assert.equal($('use-saved').hidden, false);
+  $('account').value = 'AQIDBAUGBwg=';
+  $('pin').value = '12345678';
+  $('console').value = '192.0.2.50';
+  await $('pin-form').fire('submit');
+  assert.deepEqual(ps5.regist, { host: '192.0.2.50', pin: '12345678', psn_account_id: 'AQIDBAUGBwg=' });
+  $('use-saved').fire('click');
+  assert.equal($('account-wrap').hidden, true);
+
+  // Sign out: the page goes back to the sign-in and the typed account ID.
+  await $('signout').fire('click');
+  assert.equal(ps5.signouts, 1);
+  assert.equal($('psn-in').hidden, true);
+  assert.equal($('psn-out').hidden, false);
+  assert.equal($('saved-account').hidden, true);
+  assert.equal($('account-wrap').hidden, false);
+}
+
+async function checkSigninFailures() {
+  const ps5 = fakePs5(onStatus());
+  const { $ } = loadPage(ps5.server);
+  await settle();
+  const redirect = 'https://remoteplay.dl.playstation.net/remoteplay/redirect?code=v3.abc';
+
+  // The PS5's own explanation is shown, e.g. a DNS block it could not get around.
+  ps5.outcome = { state: 'failed', message: 'its DNS blocks it, and DNS-over-HTTPS failed too' };
+  $('redirect').value = redirect;
+  await $('signin').fire('click');
+  assert.equal($('signin-status').dataset.kind, 'error');
+  assert.equal($('signin-status').textContent, 'its DNS blocks it, and DNS-over-HTTPS failed too');
+  assert.equal($('psn-in').hidden, true);
+
+  ps5.signinReply = { status: 409, data: { status: 'busy', message: 'A sign-in is already running.' } };
+  $('redirect').value = redirect;
+  await $('signin').fire('click');
+  assert.equal($('signin-status').textContent, 'A sign-in is already running.');
+
+  // Switched off on the PS5 meanwhile: the page hides the sign-in.
+  ps5.signinReply = { status: 409, data: { status: 'psn_off', message: 'Turn on Play over PSN first.' } };
+  $('redirect').value = redirect;
+  await $('signin').fire('click');
+  assert.equal($('signin-status').textContent, 'Turn on Play over PSN first.');
+  assert.equal($('psn').hidden, true);
+  assert.equal($('account-wrap').hidden, false);
 }
 
 // A chiaki-ng export with one console: its LAN IP and a DDNS name as manual
@@ -421,6 +582,7 @@ async function checkImportFlow() {
   const { $, calls } = loadPage((method, path, body) => {
     const route = `${method} ${path}`;
     if (route === 'GET /consoles') return { status: 200, data: { registered: [], discovered: [] } };
+    if (route === 'GET /account/status') return { status: 200, data: offStatus() };
     if (route === 'POST /hosts/import') {
       imports.push(body);
       return { status: 200, data: { status: 'imported', message: 'Added 1 console.' } };
@@ -456,13 +618,16 @@ async function checkImportFlow() {
   await $('import').fire('click');
   assert.equal(imports.length, 2);
   assert.ok(!('remote_host' in imports[1].hosts[0]), 'a cleared field sends none');
-  assert.ok(calls.every((c) => !c.path.startsWith('/account/')));
+  assert.ok(calls.every((c) => !c.path.startsWith('/account/') || c.path === '/account/status'));
 }
 
 // Behaviour first, so a logic change reports its real failure before the hash.
 const compared = checkDecoder();
 checkInputs();
-await checkPinFlow();
+checkSignin();
+await checkPsnOffFlow();
+await checkSigninFlow();
+await checkSigninFailures();
 await checkImportFlow();
 checkPage();
 console.log(`add_console_page: ok (${compared} hosts matched chiaki-ini-to-hosts.py)`);

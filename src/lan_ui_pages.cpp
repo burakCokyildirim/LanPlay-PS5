@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <string>
 
@@ -259,27 +260,74 @@ void LanUiPages::draw_confirm(const PaperFrame &frame, const cloudplay::CloudUiM
                         static_cast<int>(hints.size()), dialog.x + 52, false, layout);
 }
 
+bool LanUiPages::prepare_qr(const std::string &text) {
+    if (text == qr_text_) return qr_size_ > 0;
+    qr_text_ = text;
+    qr_size_ = 0;
+    if (text.empty()) return false;
+    std::array<std::uint8_t, qrcodegen_BUFFER_LEN_MAX> temp{};
+    if (!qrcodegen_encodeText(text.c_str(), temp.data(), qr_.data(), qrcodegen_Ecc_MEDIUM,
+                              qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO,
+                              true))
+        return false;
+    qr_size_ = qrcodegen_getSize(qr_.data());
+    return qr_size_ > 0;
+}
+
+// Dark modules on white with a four-module quiet zone, as phones expect.
+void LanUiPages::draw_qr(const PaperFrame &frame, const Rect &box) const {
+    constexpr int kQuiet = 4;
+    const int total = qr_size_ + kQuiet * 2;
+    const float module = std::floor(box.w / static_cast<float>(total));
+    const float side = module * static_cast<float>(total);
+    const Rect qr{box.x + (box.w - side) * 0.5f, box.y, side, side};
+    DrawList &overlay = frame.overlay;
+    overlay.rounded_rect(qr, 12, hui::gfx::Color::rgb(0xffffff));
+    const float origin_x = qr.x + module * kQuiet;
+    const float origin_y = qr.y + module * kQuiet;
+    for (int y = 0; y < qr_size_; ++y) {
+        int x = 0;
+        while (x < qr_size_) {
+            while (x < qr_size_ && !qrcodegen_getModule(qr_.data(), x, y)) ++x;
+            const int first = x;
+            while (x < qr_size_ && qrcodegen_getModule(qr_.data(), x, y)) ++x;
+            if (first < x)
+                overlay.rounded_rect({origin_x + module * static_cast<float>(first),
+                                      origin_y + module * static_cast<float>(y),
+                                      module * static_cast<float>(x - first), module},
+                                     0, frame.palette.black);
+        }
+    }
+}
+
 void LanUiPages::draw_dialog(const PaperFrame &frame, const cloudplay::CloudUiModel &model) {
     const PaperPalette &palette = frame.palette;
     DrawList &overlay = frame.overlay;
     overlay.rounded_rect({0, 0, hui::gfx::kVirtualWidth, hui::gfx::kVirtualHeight}, 0,
                          palette.black.with_alpha(0.55f));
-    const float height = 250.0f + 74.0f * static_cast<float>(model.dialog_lines.size());
-    const Rect dialog{460, (hui::gfx::kVirtualHeight - height) * 0.5f, 1000, height};
+    constexpr float kQrSide = 300.0f;
+    const bool qr = prepare_qr(model.dialog_qr);
+    const float width = qr ? 1240.0f : 1000.0f;
+    const float lines_height = (qr ? 105.0f : 74.0f) * static_cast<float>(model.dialog_lines.size());
+    const float height = std::max(250.0f + lines_height, qr ? 64.0f + kQrSide + 110.0f : 0.0f);
+    const Rect dialog{(hui::gfx::kVirtualWidth - width) * 0.5f,
+                      (hui::gfx::kVirtualHeight - height) * 0.5f, width, height};
     overlay.shadow({dialog.x, dialog.y + 14, dialog.w, dialog.h}, 30, 48,
                    palette.black.with_alpha(0.7f));
     overlay.gradient_rect(dialog, 30, palette.paper, palette.paper_shade);
+    const float text_width = dialog.w - 112 - (qr ? kQrSide + 48 : 0.0f);
     label_text(overlay, frame, model.dialog_eyebrow.c_str(), dialog.x + 56, dialog.y + 66,
                palette.ink_muted);
     hui::ui::text(overlay, frame.fonts.display,
-                  frame.fonts.display.font->fit(model.dialog_title, 36, dialog.w - 112),
+                  frame.fonts.display.font->fit(model.dialog_title, 36, text_width),
                   dialog.x + 56, dialog.y + 120, 36, palette.ink);
     float y = dialog.y + 170;
     for (const std::string &line : model.dialog_lines) {
-        hui::ui::paragraph(overlay, frame.fonts.regular, line, dialog.x + 56, y, 22,
-                           dialog.w - 112, 31, palette.ink, 2);
-        y += 74;
+        hui::ui::paragraph(overlay, frame.fonts.regular, line, dialog.x + 56, y, 22, text_width, 31,
+                           palette.ink, qr ? 3 : 2);
+        y += qr ? 105 : 74;
     }
+    if (qr) draw_qr(frame, {dialog.x + dialog.w - 56 - kQrSide, dialog.y + 64, kQrSide, kQrSide});
     const std::array<hui::ui::Hint, 1> hints{{{hui::ui::Button::cross, "OK"}}};
     hui::ui::HintLayout layout;
     layout.size = 34;

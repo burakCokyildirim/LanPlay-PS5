@@ -6,6 +6,7 @@
 #pragma once
 
 #include "credential_http_routes.hpp"
+#include "lan_account.hpp"
 #include "lan_host_import.hpp"
 #include "lan_hosts.hpp"
 #include "lan_regist.hpp"
@@ -31,6 +32,14 @@ struct LanSetupContext {
     std::function<RegistStatus()> regist_status;
     // Merges `hosts` by MAC into the saved list and writes it atomically.
     std::function<ImportOutcome(const std::vector<LanHost> &)> import_hosts;
+    // "Play over PSN" (LanAccount). The /account/* routes exist only when all
+    // of these are set; they answer with booleans and messages, never with the
+    // account or a token. The signed-in account ID never leaves the app.
+    std::function<std::optional<PsnAccountId>()> saved_account;
+    std::function<AccountStatus()> account_status;
+    std::function<SigninStart(SigninRequest)> start_signin;
+    std::function<bool()> sign_out;
+    std::function<std::string()> login_url;  // Sony's sign-in page
 };
 
 class LanSetupRoutes final : public cloudplay::HttpRoutes {
@@ -46,6 +55,10 @@ private:
     bool is_self(const std::string &host) const;
     cloudplay::HttpResponse refuse_self();
     cloudplay::HttpResponse import(std::string_view body);
+    cloudplay::HttpResponse login();
+    cloudplay::HttpResponse signin(std::string_view body);
+    cloudplay::HttpResponse sign_out();
+    bool psn_signin() const;
 
     LanSetupContext context_;
     std::string page_path_;

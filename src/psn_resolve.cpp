@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "psn_resolve.h"
 #include "app_log.hpp"
+#include "http_trace_quiet.hpp"
+#include "lan_psn_dns.hpp"
 
 #include <netdb.h>
 #include <netinet/in.h>
@@ -99,7 +101,8 @@ std::string resolve_with_ps5_dns(const std::string &host) {
     freeaddrinfo(addresses);
     cloudplay::app_log_text("dns", result.empty() ?
         "native_lookup_invalid" : "native_lookup_succeeded",
-        " host=" + host + " ip=" + (result.empty() ? "none" : result));
+        " host=" + host + (cloudplay::HttpTraceQuiet::active() ? std::string() :
+            " ip=" + (result.empty() ? std::string("none") : result)));
     return result;
 }
 
@@ -153,8 +156,12 @@ extern "C" struct curl_slist *cloudplay_psn_resolves(const char *url) {
         if (dynamic_address.empty()) {
             dynamic_address = resolve_with_ps5_dns(host);
             if (dynamic_address.empty()) return nullptr;
-            std::lock_guard<std::mutex> guard(dynamic_rules_mutex);
-            dynamic_rules[host] = dynamic_address;
+            // With "Play over PSN" on, LanPlay's DNS layer caches Sony's names
+            // for their TTL (lan_psn_dns.hpp); pinning them here would not.
+            if (!lanplay::psn_dns_resolver().handles(host)) {
+                std::lock_guard<std::mutex> guard(dynamic_rules_mutex);
+                dynamic_rules[host] = dynamic_address;
+            }
         }
     }
     curl_slist *list = nullptr;

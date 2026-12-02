@@ -69,8 +69,10 @@ std::optional<MacAddress> parse_mac_text(std::string_view text);
 // Size and nesting limits for a setup POST body; nullopt when it may be parsed.
 std::optional<ValidationError> check_setup_body(std::string_view body);
 
-// POST /regist: {"host":"192.168.1.50","pin":"12345678","psn_account_id":"<base64>"}.
-Validated<RegistRequest> parse_regist_request(std::string_view body);
+// POST /regist: {"host":"192.168.1.50","pin":"12345678","psn_account_id":"<base64>"},
+// or "use_saved_account":true in place of psn_account_id (needs `saved`).
+Validated<RegistRequest> parse_regist_request(
+    std::string_view body, const std::optional<PsnAccountId> &saved = std::nullopt);
 
 // POST /hosts/import: a lan_hosts.json v1 document ({"version":1,"hosts":[...]})
 // with 1..kImportMaxHosts entries. All-or-nothing: one bad entry rejects the

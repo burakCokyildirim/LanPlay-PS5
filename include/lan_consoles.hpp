@@ -33,9 +33,10 @@ struct ConsoleLive {
         : presence(state), remote(at_remote) {}
 };
 
-// Where Cross streams a console: its LAN address or its remote address.
-enum class ConsoleRoute : uint8_t { Lan, Remote };
-const char *console_route_name(ConsoleRoute route);  // "lan" / "remote"
+// Where Cross streams a console: its LAN address, its remote address, or
+// over PSN ("Play over PSN", experimental: asks first, see lan_internet_play.hpp).
+enum class ConsoleRoute : uint8_t { Lan, Remote, Psn };
+const char *console_route_name(ConsoleRoute route);  // "lan" / "remote" / "psn"
 
 struct ConsoleAction {
     ConsoleRoute route = ConsoleRoute::Lan;
@@ -45,9 +46,11 @@ struct ConsoleAction {
 // Cross on a console: the LAN when discovery found it there or has not heard
 // from it yet; its remote address when it was found there, or when it is
 // Offline on the LAN and has one (wake-and-play through it if it is in Rest
-// Mode); otherwise the LAN address anyway, as discovery may miss a console
-// that still streams.
-ConsoleAction choose_console_action(const LanHost &host, const ConsoleLive &live);
+// Mode); otherwise, for a named PS5 when `psn_ready` (opted in and signed in),
+// PSN; otherwise the LAN address anyway, as discovery may miss a console that
+// still streams.
+ConsoleAction choose_console_action(const LanHost &host, const ConsoleLive &live,
+                                    bool psn_ready = false);
 
 struct ConsoleCard {
     std::string title;      // nickname, or "PS5 console" when the host has none

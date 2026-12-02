@@ -7,9 +7,12 @@
 //
 // The page is the concatenation of every LANPLAY_* raw string below, in file
 // order. tests/web/add_console_page.test.mjs relies on that: it rebuilds the
-// page, runs kAddConsoleLogicJs in Node against tools/lan/chiaki-ini-to-hosts.py
-// and checks the CSP script hash in kAddConsolePageHead. After editing a script
-// piece, run `make web-test` and update the sha256 it prints.
+// page, runs its logic in Node against tools/lan/chiaki-ini-to-hosts.py and a
+// fake PS5, and checks the CSP script hash in kAddConsolePageHead. After
+// editing a script piece, run `make web-test` and update the sha256 it prints.
+//
+// One page for every build. Its "Play over PSN" part stays hidden until
+// GET /account/status says the user turned it on in Settings on the PS5.
 
 #include <string>
 #include <string_view>
@@ -19,7 +22,7 @@ namespace lanplay {
 inline constexpr std::string_view kAddConsolePageHead = R"LANPLAY_HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dsKUQvn4JSg50v7xdtuXILN34vwDjjl7wiTXjfJfl0U='; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-+HIGR/21U6NQ2Jr6ydDaolB1QfMpOC0ikEB+0FApEik='; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>LanPlay · Add console</title>
 <style>
@@ -79,6 +82,10 @@ box-shadow:0 10px 30px -14px var(--accent);transition:transform .12s,opacity .15
 .console-row .hint{margin:0 0 8px}
 .console-row input:not([type]),.console-row input[type=text]{grid-column:2}
 footer{margin-top:28px;color:var(--muted);font-size:12px;line-height:1.55}
+.psn{margin-top:18px}
+.psn h2{margin:16px 0 0;font-size:20px;letter-spacing:-.01em}
+.tag{margin-left:6px;padding:2px 8px;border:1px solid var(--line);border-radius:999px;color:var(--muted);
+font-size:12px;font-weight:600;vertical-align:middle}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body><main>
 <header><p class="brand">LanPlay</p><h1>Add a console</h1>
@@ -97,10 +104,16 @@ footer{margin-top:28px;color:var(--muted);font-size:12px;line-height:1.55}
 <label for="pin">PIN</label>
 <input id="pin" class="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="0000 0000">
 <p class="hint">On that console open Settings › System › Remote Play › Link Device. Enter the code it shows and keep the screen open until this page says the console was added.</p>
+<div id="account-wrap">
 <label for="account">PSN account ID</label>
 <input id="account" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AbCdEfGhIjk=">
 <details class="hint"><summary>Where do I find it?</summary>
 <p>It belongs to the PSN user who is signed in on that console: 12 base64 characters ending in “=”. chiaki-ng shows it under Register Console › PSN Account-ID › Get Account ID. A numeric account ID from a lookup site works too; this page converts it.</p></details>
+</div>
+<div id="saved-account" hidden><p class="label">PSN account ID</p>
+<p class="hint">Uses the account of your PSN sign-in below. This page never sees its ID.</p>
+<button type="button" class="link" id="other-account">Use another account ID</button></div>
+<button type="button" class="link" id="use-saved" hidden>Use the account of the PSN sign-in</button>
 )LANPLAY_HTML";
 
 inline constexpr std::string_view kAddConsolePageForm = R"LANPLAY_HTML(<button class="primary" id="register" type="submit">Register console</button>
@@ -114,6 +127,22 @@ inline constexpr std::string_view kAddConsolePageForm = R"LANPLAY_HTML(<button c
 <div id="import-list"></div>
 <button class="primary" id="import" type="button" disabled>Import selected</button>
 <p class="status" id="import-status" role="status" aria-live="polite"></p>
+</section>
+<section class="card psn" id="psn" hidden aria-labelledby="psn-title">
+<h2 id="psn-title">Play over PSN <span class="tag">experimental</span></h2>
+<div id="psn-out">
+<p class="hint first">Sign in on Sony’s own page with the PSN account of the PS5 you want to play from anywhere. Your password goes to Sony only. The PS5 keeps the sign-in in one file: it reaches that console over PSN and fills in the account ID when you add a console.</p>
+<a class="button" id="login" target="_blank" rel="noopener noreferrer">1. Sign in with PSN</a>
+<label for="redirect">2. Paste the address of the last page</label>
+<textarea id="redirect" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="remoteplay.dl.playstation.net/remoteplay/redirect?code=…"></textarea>
+<p class="hint">After signing in, the page only says “redirect”. Copy its whole address. It works once, for a few minutes.</p>
+<button type="button" class="button" id="signin">3. Finish signing in</button>
+</div>
+<div id="psn-in" hidden>
+<p class="hint first">Signed in. LanPlay can play your PS5 over PSN and uses this account when you add a console. Turning Play over PSN off in Settings also signs out.</p>
+<button type="button" class="button" id="signout">Sign out</button>
+</div>
+<p class="status" id="signin-status" role="status" aria-live="polite"></p>
 </section>
 <footer>LanPlay is an independent, unofficial project. It is not affiliated with or endorsed by Sony Interactive Entertainment. Registration keys only travel between this device and your PS5.</footer>
 </main><script>)LANPLAY_HTML";
@@ -451,7 +480,48 @@ const AddConsoleInput = (() => {
     return /^[A-Za-z0-9+/_-]{10}[AEIMQUYcgkosw048]=?$/.test(value) ? value : null;
   }
 
-  return { isLanIpv4, normalizeRemoteAddress, normalizePin, normalizeAccountId };
+  // account null: the PS5 uses the account it keeps; the page never sees its ID.
+  function registBody(host, pin, account) {
+    return account === null ? { host, pin, use_saved_account: true } : { host, pin, psn_account_id: account };
+  }
+
+  return { isLanIpv4, normalizeRemoteAddress, normalizePin, normalizeAccountId, registBody };
+})();
+
+const SigninInput = (() => {
+  'use strict';
+  const REDIRECT_MAX = 8192;
+  const REDIRECT_HOST = 'remoteplay.dl.playstation.net';
+  const REDIRECT_PATH = '/remoteplay/redirect';
+  const LOGIN_HOST = 'auth.api.sonyentertainmentnetwork.com';
+  const LOGIN_PATH = '/2.0/oauth/authorize';
+
+  function parseHttps(text) {
+    try {
+      const url = new URL(text);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port ? url : null;
+    } catch (error) { return null; }
+  }
+
+  // The address Sony redirects to after signing in, or null. Like
+  // cloudplay::valid_psn_redirect(), which the PS5 applies again: printable
+  // ASCII, exactly that origin and path, then the query with a code.
+  function normalizeRedirect(text) {
+    if (typeof text !== 'string') return null;
+    const value = text.trim();
+    if (!value || value.length > REDIRECT_MAX || /[^\x21-\x7e]/.test(value)) return null;
+    const url = parseHttps(value);
+    if (!url || url.hostname !== REDIRECT_HOST || url.pathname !== REDIRECT_PATH) return null;
+    if (!value.startsWith(url.origin + REDIRECT_PATH + '?')) return null;
+    return url.searchParams.get('code') ? value : null;
+  }
+
+  function isLoginUrl(text) {
+    const url = typeof text === 'string' ? parseHttps(text) : null;
+    return !!url && url.hostname === LOGIN_HOST && url.pathname === LOGIN_PATH;
+  }
+
+  return { normalizeRedirect, isLoginUrl };
 })();
 )LANPLAY_JS";
 
@@ -467,6 +537,9 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
   const ACCOUNT_KEY = 'lanplay.psnAccountId';
   let consoles = { registered: [], discovered: [] };
   let pending = [];  // hosts read from the .ini (with keys) until they are imported
+  const SIGNIN_LIMIT_MS = 150000;  // two HTTPS requests of 30 s each, and a DNS-over-HTTPS lookup
+  let account = { enabled: false, signed_in: false };  // what the PS5 says, never an ID
+  let useSaved = true;
   let queue = Promise.resolve();
 
   // The PS5 serves one connection at a time, so requests run one after another.
@@ -589,18 +662,19 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
       return show(status, 'Enter the console’s IP address, for example 192.168.1.50.', 'error');
     const pin = AddConsoleInput.normalizePin($('pin').value);
     if (!pin) return show(status, 'The PIN is the 8 digits on the Link Device screen.', 'error');
-    const account = AddConsoleInput.normalizeAccountId($('account').value);
-    if (!account)
+    const saved = usesSavedAccount();
+    const typed = saved ? null : AddConsoleInput.normalizeAccountId($('account').value);
+    if (!saved && !typed)
       return show(status, 'The PSN account ID is 12 base64 characters ending in “=”, or the numeric account ID.', 'error');
     setBusy(true);
     show(status, 'Sending to the PS5…', 'busy');
     try {
-      const reply = await request('POST', '/regist', { host, pin, psn_account_id: account });
+      const reply = await request('POST', '/regist', AddConsoleInput.registBody(host, pin, typed));
       let added = false;
       if (reply.ok) added = await pollRegistration(status, typeof reply.data.attempt === 'number' ? reply.data.attempt : null);
       else if (reply.data.status === 'busy') await pollRegistration(status, null);
       else show(status, reply.data.message || 'The PS5 refused the request (HTTP ' + reply.status + ').', 'error');
-      if (added) remember(account);
+      if (added && typed) remember(typed);
     } catch (error) {
       show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
     } finally {
@@ -725,6 +799,97 @@ inline constexpr std::string_view kAddConsoleAppJs = R"LANPLAY_JS(
     }
   }
 
+  // ---- Play over PSN: the sign-in kept on the PS5 ----
+
+  const usesSavedAccount = () => account.signed_in && useSaved;
+
+  function renderAccount() {
+    const saved = usesSavedAccount();
+    $('psn').hidden = !account.enabled;
+    $('psn-out').hidden = account.signed_in;
+    $('psn-in').hidden = !account.signed_in;
+    $('saved-account').hidden = !saved;
+    $('account-wrap').hidden = saved;
+    $('use-saved').hidden = !account.signed_in || saved;
+  }
+
+  // A sign-in that appears becomes the account for registration again.
+  function setAccount(data) {
+    const enabled = data.enabled === true;
+    const signedIn = enabled && data.signed_in === true;
+    if (signedIn && !account.signed_in) useSaved = true;
+    account = { enabled, signed_in: signedIn };
+    renderAccount();
+  }
+
+  async function loadAccount() {
+    try {
+      const reply = await request('GET', '/account/status');
+      if (!reply.ok) return;
+      setAccount(reply.data);
+      if (!account.enabled) return;
+      const login = await request('GET', '/account/login');
+      if (login.ok && SigninInput.isLoginUrl(login.data.url)) $('login').href = login.data.url;
+      else show($('signin-status'), 'Signing in is not available right now. Reload this page.', 'error');
+    } catch (error) { /* the account ID can still be typed */ }
+  }
+
+  async function pollSignin(status, attempt) {
+    const deadline = Date.now() + SIGNIN_LIMIT_MS;
+    while (Date.now() < deadline) {
+      await sleep(POLL_MS);
+      let reply;
+      try { reply = await request('GET', '/account/status'); } catch (error) { continue; }
+      if (!reply.ok || reply.data.attempt !== attempt) continue;
+      if (reply.data.state === 'running') {
+        show(status, reply.data.message, 'busy');
+        continue;
+      }
+      setAccount(reply.data);
+      if (reply.data.state === 'done') return show(status, reply.data.message, 'ok');
+      return show(status, reply.data.message || 'The sign-in did not finish. Try again.', 'error');
+    }
+    show(status, 'No answer from the PS5. Check that LanPlay is still open.', 'error');
+  }
+
+  async function signin() {
+    const status = $('signin-status');
+    const redirect = SigninInput.normalizeRedirect($('redirect').value);
+    if (!redirect)
+      return show(status, 'Paste the whole address of the page that says “redirect”. It starts with remoteplay.dl.playstation.net and contains code=.', 'error');
+    $('signin').disabled = true;
+    show(status, 'Sending to the PS5…', 'busy');
+    try {
+      const reply = await request('POST', '/account/signin', { redirect_url: redirect });
+      if (reply.ok) {
+        $('redirect').value = '';  // the code works only once
+        await pollSignin(status, reply.data.attempt);
+      } else {
+        show(status, reply.data.message || 'The PS5 refused the sign-in (HTTP ' + reply.status + ').', 'error');
+        if (reply.data.status === 'psn_off') setAccount({ enabled: false, signed_in: false });
+      }
+    } catch (error) {
+      show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
+    } finally {
+      $('signin').disabled = false;
+    }
+  }
+
+  async function signOut() {
+    const status = $('signin-status');
+    $('signout').disabled = true;
+    try {
+      const reply = await request('POST', '/account/signout', {});
+      if (!reply.ok) return show(status, reply.data.message || 'The PS5 could not sign out.', 'error');
+      setAccount(reply.data);
+      show(status, 'Signed out. The PS5 no longer keeps the sign-in.', 'ok');
+    } catch (error) {
+      show(status, 'Could not reach the PS5. Is LanPlay still open?', 'error');
+    } finally {
+      $('signout').disabled = false;
+    }
+  }
+
 )LANPLAY_JS";
 
 inline constexpr std::string_view kAddConsoleAppInitJs = R"LANPLAY_JS(
@@ -734,10 +899,16 @@ inline constexpr std::string_view kAddConsoleAppInitJs = R"LANPLAY_JS(
   $('pin-form').addEventListener('submit', register);
   $('ini').addEventListener('change', readFile);
   $('import').addEventListener('click', importSelected);
+  $('signin').addEventListener('click', signin);
+  $('signout').addEventListener('click', signOut);
+  $('other-account').addEventListener('click', () => { useSaved = false; renderAccount(); });
+  $('use-saved').addEventListener('click', () => { useSaved = true; renderAccount(); });
   $('account').value = recall();
   selectTab('tab-pin');
   renderConsoles();
+  renderAccount();
   loadConsoles();
+  loadAccount();
 })();
 )LANPLAY_JS";
 

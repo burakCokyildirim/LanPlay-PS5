@@ -82,11 +82,18 @@ test:
 	@build/tests/test_lan_registration
 	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude -Ithird_party \
 		src/lan_setup_routes.cpp src/lan_host_import.cpp src/lan_regist.cpp src/lan_hosts.cpp \
-		src/storage_io.cpp src/app_log.cpp tests/test_lan_setup_routes.cpp -o build/tests/test_lan_setup_routes
+		src/lan_account.cpp src/psn_account_exchange.cpp src/lan_psn_tokens.cpp src/lan_psn_auth.cpp \
+		src/credentials.cpp src/storage_io.cpp src/app_log.cpp tests/test_lan_setup_routes.cpp \
+		-o build/tests/test_lan_setup_routes
 	@build/tests/test_lan_setup_routes
 	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Ithird_party \
 		src/psn_account_exchange.cpp tests/test_psn_account_exchange.cpp -o build/tests/test_psn_account_exchange
 	@build/tests/test_psn_account_exchange
+	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude -Ithird_party \
+		src/lan_account.cpp src/psn_account_exchange.cpp src/lan_psn_tokens.cpp src/lan_psn_auth.cpp \
+		src/credentials.cpp src/lan_host_import.cpp src/lan_hosts.cpp src/storage_io.cpp \
+		src/app_log.cpp tests/test_lan_account.cpp -o build/tests/test_lan_account
+	@build/tests/test_lan_account
 	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Ithird_party \
 		src/lan_add_console.cpp src/lan_host_import.cpp src/lan_hosts.cpp src/storage_io.cpp \
 		src/app_log.cpp tests/test_lan_add_console.cpp -o build/tests/test_lan_add_console
@@ -111,6 +118,22 @@ test:
 	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude \
 		src/lan_remote_log.cpp tests/test_lan_remote_log.cpp -o build/tests/test_lan_remote_log
 	@build/tests/test_lan_remote_log
+	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Ithird_party \
+		src/lan_psn_tokens.cpp src/lan_psn_auth.cpp src/credentials.cpp src/storage_io.cpp \
+		tests/test_lan_psn_tokens.cpp -o build/tests/test_lan_psn_tokens
+	@build/tests/test_lan_psn_tokens
+	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude \
+		src/lan_psn_log_filter.cpp tests/test_lan_psn_log_filter.cpp -o build/tests/test_lan_psn_log_filter
+	@build/tests/test_lan_psn_log_filter
+	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude -Ithird_party \
+		src/lan_internet_play.cpp src/lan_psn_connect.cpp src/lan_psn_auth.cpp src/lan_psn_tokens.cpp \
+		src/credentials.cpp src/storage_io.cpp src/app_log.cpp tests/test_lan_internet_play.cpp \
+		-o build/tests/test_lan_internet_play
+	@build/tests/test_lan_internet_play
+	@$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude -Ithird_party \
+		src/lan_psn_dns.cpp src/lan_hosts.cpp src/storage_io.cpp tests/test_lan_psn_dns.cpp \
+		-o build/tests/test_lan_psn_dns
+	@build/tests/test_lan_psn_dns
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pthread -Isrc \
 		src/ps5_receive_timeout.c tests/test_ps5_receive_timeout.c -o build/tests/test_ps5_receive_timeout
 	@build/tests/test_ps5_receive_timeout

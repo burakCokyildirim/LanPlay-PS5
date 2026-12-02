@@ -89,6 +89,8 @@ struct CloudUiModel {
     std::string dialog_eyebrow;
     std::string dialog_title;
     std::vector<std::string> dialog_lines;
+    // Text shown as a QR code beside the lines (the phone page's address).
+    std::string dialog_qr;
     // Short notice above the status line ("Console added: PS5-123").
     std::string toast;
 };
